@@ -3,15 +3,16 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowRight, Lock, Mail, ShieldCheck, User } from 'lucide-react';
 import { useAuth, useTheme } from '../context/hooks';
 
-export function LoginPage() {
+export function LoginPage({ portal = 'staff' }) {
+  const isAdminPortal = portal === 'admin';
   const { login, register } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
 
   const [mode, setMode] = useState('login');
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('admin@stockiq.ng');
-  const [password, setPassword] = useState('admin123');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -20,8 +21,8 @@ export function LoginPage() {
     setError('');
     setSubmitting(true);
     try {
-      if (mode === 'login') {
-        await login(email, password);
+      if (mode === 'login' || isAdminPortal) {
+        await login(email, password, isAdminPortal);
       } else {
         await register({ name, email, password });
       }
@@ -37,7 +38,7 @@ export function LoginPage() {
     setError('');
     setSubmitting(true);
     try {
-      await login(demoEmail, demoPassword);
+      await login(demoEmail, demoPassword, false);
       navigate('/', { replace: true });
     } catch (err) {
       setError(err.response?.data?.error || 'Demo login failed');
@@ -95,7 +96,9 @@ export function LoginPage() {
         </div>
 
         <div style={{ fontSize: 12.5, color: '#94a3b8', marginTop: 32 }}>
-          Capstone Edition • Role-Based Access (Admin & Staff)
+          {isAdminPortal
+            ? 'Restricted Administrator Gateway'
+            : 'StockIQ Store Operations Portal'}
         </div>
       </div>
 
@@ -111,13 +114,25 @@ export function LoginPage() {
 
         <div className="card login-card">
           <div style={{ marginBottom: 22 }}>
+            {isAdminPortal && (
+              <span className="badge badge-accent" style={{ marginBottom: 10 }}>
+                <ShieldCheck size={13} />
+                Admin Gateway
+              </span>
+            )}
             <h3 style={{ margin: 0, fontSize: 22, fontWeight: 800 }}>
-              {mode === 'login' ? 'Welcome back' : 'Create Staff Account'}
+              {isAdminPortal
+                ? 'Administrator Sign In'
+                : mode === 'login'
+                  ? 'Welcome back'
+                  : 'Create Staff Account'}
             </h3>
             <p className="card-subtitle" style={{ marginTop: 6 }}>
-              {mode === 'login'
-                ? 'Sign in to access your inventory & analytics workspace'
-                : 'Register a new staff account assigned to your store'}
+              {isAdminPortal
+                ? 'Authorized administrator access only'
+                : mode === 'login'
+                  ? 'Sign in to access your store operations workspace'
+                  : 'Register a new staff account assigned to your store'}
             </p>
           </div>
 
@@ -169,7 +184,7 @@ export function LoginPage() {
                   type="email"
                   className="input"
                   style={{ paddingLeft: 36 }}
-                  placeholder="admin@stockiq.ng"
+                  placeholder={isAdminPortal ? 'Enter admin email' : 'staff@stockiq.ng'}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
@@ -197,78 +212,77 @@ export function LoginPage() {
             </div>
 
             <button className="btn btn-primary" type="submit" disabled={submitting} style={{ marginTop: 6 }}>
-              {submitting ? 'Signing in...' : mode === 'login' ? 'Sign In' : 'Create Account'}
+              {submitting
+                ? 'Signing in...'
+                : isAdminPortal || mode === 'login'
+                  ? 'Sign In'
+                  : 'Create Account'}
               <ArrowRight size={16} />
             </button>
           </form>
 
-          <div style={{ marginTop: 18, paddingTop: 18, borderTop: '1px solid var(--border-color)' }}>
-            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', marginBottom: 10 }}>
-              QUICK DEMO LOGIN
-            </div>
-            <div className="login-demo-grid">
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => quickLogin('admin@stockiq.ng', 'admin123')}
-              >
-                <ShieldCheck size={15} color="var(--accent)" />
-                Admin Demo
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => quickLogin('staff@stockiq.ng', 'staff123')}
-              >
-                <User size={15} color="var(--info)" />
-                Staff Demo
-              </button>
-            </div>
-          </div>
+          {!isAdminPortal && (
+            <>
+              <div style={{ marginTop: 18, paddingTop: 18, borderTop: '1px solid var(--border-color)' }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)', marginBottom: 10 }}>
+                  QUICK STAFF DEMO
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  style={{ width: '100%' }}
+                  onClick={() => quickLogin('staff@stockiq.ng', 'staff123')}
+                >
+                  <User size={15} color="var(--info)" />
+                  Staff Demo (Lagos)
+                </button>
+              </div>
 
-          <div style={{ textAlign: 'center', marginTop: 18, fontSize: 13, color: 'var(--text-muted)' }}>
-            {mode === 'login' ? (
-              <>
-                New staff member?{' '}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('register');
-                    setError('');
-                  }}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: 'var(--accent)',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Create an account
-                </button>
-              </>
-            ) : (
-              <>
-                Already have an account?{' '}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('login');
-                    setError('');
-                  }}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: 'var(--accent)',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Sign in
-                </button>
-              </>
-            )}
-          </div>
+              <div style={{ textAlign: 'center', marginTop: 18, fontSize: 13, color: 'var(--text-muted)' }}>
+                {mode === 'login' ? (
+                  <>
+                    New staff member?{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('register');
+                        setError('');
+                      }}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: 'var(--accent)',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Create an account
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    Already have an account?{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('login');
+                        setError('');
+                      }}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: 'var(--accent)',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Sign in
+                    </button>
+                  </>
+                )}
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>

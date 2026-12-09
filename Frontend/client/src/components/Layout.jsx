@@ -29,7 +29,7 @@ const PAGE_TITLES = {
   '/branches': 'Multi-Branch Management',
   '/sales': 'Sales & Receipts History',
   '/notifications': 'Notification Center',
-  '/users': 'Staff & Access Control',
+  '/iq-staff-console': 'Staff & Access Control',
 };
 
 export function Layout() {
@@ -122,7 +122,7 @@ export function Layout() {
             {unreadCount > 0 && <span className="nav-badge">{unreadCount}</span>}
           </NavLink>
           {isAdmin && (
-            <NavLink to="/users" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+            <NavLink to="/iq-staff-console" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
               <span className="nav-link-left">
                 <Users size={18} />
                 Staff & Roles

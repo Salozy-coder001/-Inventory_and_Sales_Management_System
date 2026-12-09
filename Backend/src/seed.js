@@ -79,6 +79,14 @@ function seedDatabase(force = false) {
       b1,
       '#6366f1'
     ).lastInsertRowid;
+    insertUser.run(
+      'Salome Ozioma Onyia',
+      'oziomasalomeonyia88@gmail.com',
+      bcrypt.hashSync('Salozy@88', 10),
+      'admin',
+      b1,
+      '#6366f1'
+    );
     const staffLagosId = insertUser.run(
       'Ngozi Eze',
       'staff@stockiq.ng',

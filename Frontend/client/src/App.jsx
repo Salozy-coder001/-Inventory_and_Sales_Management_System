@@ -15,6 +15,8 @@ import { PosPage } from './pages/PosPage';
 import { SalesHistoryPage } from './pages/SalesHistoryPage';
 import { UsersPage } from './pages/UsersPage';
 
+const ADMIN_LOGIN_PATH = import.meta.env.VITE_ADMIN_LOGIN_PATH || '/iq-vault-access';
+
 function ProtectedRoute({ children, adminOnly = false }) {
   const { user, loading, isAdmin } = useAuth();
   if (loading) {
@@ -37,7 +39,8 @@ export default function App() {
           <NotificationProvider>
             <BrowserRouter>
               <Routes>
-                <Route path="/login" element={<LoginPage />} />
+                <Route path="/login" element={<LoginPage portal="staff" />} />
+                <Route path={ADMIN_LOGIN_PATH} element={<LoginPage portal="admin" />} />
                 <Route
                   element={
                     <ProtectedRoute>
@@ -53,7 +56,7 @@ export default function App() {
                   <Route path="/sales" element={<SalesHistoryPage />} />
                   <Route path="/notifications" element={<NotificationsPage />} />
                   <Route
-                    path="/users"
+                    path="/iq-staff-console"
                     element={
                       <ProtectedRoute adminOnly={true}>
                         <UsersPage />

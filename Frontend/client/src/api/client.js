@@ -15,13 +15,18 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+const ADMIN_LOGIN_PATH = import.meta.env.VITE_ADMIN_LOGIN_PATH || '/iq-vault-access';
+
 api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401 && localStorage.getItem('stockiq_token')) {
       localStorage.removeItem('stockiq_token');
       localStorage.removeItem('stockiq_user');
-      if (window.location.pathname !== '/login') {
+      if (
+        window.location.pathname !== '/login' &&
+        window.location.pathname !== ADMIN_LOGIN_PATH
+      ) {
         window.location.href = '/login';
       }
     }

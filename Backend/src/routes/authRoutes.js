@@ -26,10 +26,9 @@ function sanitizeUser(u) {
   };
 }
 
-router.post('/login', (req, res) => {
-  const { email, password } = req.body;
+function verifyCredentials(email, password) {
   if (!email || !password) {
-    return res.status(400).json({ error: 'Email and password are required' });
+    return { status: 400, error: 'Email and password are required' };
   }
 
   const user = db
@@ -39,18 +38,49 @@ router.post('/login', (req, res) => {
        LEFT JOIN branches b ON b.id = u.branch_id
        WHERE lower(u.email) = lower(?)`
     )
-    .get(email.trim());
+    .get(String(email).trim());
 
-  if (!user || !bcrypt.compareSync(password, user.password_hash)) {
-    return res.status(401).json({ error: 'Invalid email or password' });
+  if (!user || !bcrypt.compareSync(String(password), user.password_hash)) {
+    return { status: 401, error: 'Invalid email or password' };
   }
 
   if (!user.is_active) {
-    return res.status(403).json({ error: 'Account is deactivated. Contact your administrator.' });
+    return { status: 403, error: 'Account is deactivated. Contact your administrator.' };
   }
 
-  const token = signToken(user);
-  res.json({ token, user: sanitizeUser(user) });
+  return { user };
+}
+
+router.post('/login', (req, res) => {
+  const { email, password } = req.body;
+  const result = verifyCredentials(email, password);
+  if (result.error) {
+    return res.status(result.status).json({ error: result.error });
+  }
+
+  if (result.user.role === 'admin') {
+    return res.status(403).json({
+      error: 'Administrator sign-in is not permitted on the public login page.',
+    });
+  }
+
+  const token = signToken(result.user);
+  res.json({ token, user: sanitizeUser(result.user) });
+});
+
+router.post('/admin-login', (req, res) => {
+  const { email, password } = req.body;
+  const result = verifyCredentials(email, password);
+  if (result.error) {
+    return res.status(result.status).json({ error: result.error });
+  }
+
+  if (result.user.role !== 'admin') {
+    return res.status(403).json({ error: 'Administrator privileges required.' });
+  }
+
+  const token = signToken(result.user);
+  res.json({ token, user: sanitizeUser(result.user) });
 });
 
 router.post('/register', (req, res) => {

@@ -40,8 +40,9 @@ export function AuthProvider({ children }) {
     };
   }, []);
 
-  const login = async (email, password) => {
-    const res = await api.post('/auth/login', { email, password });
+  const login = async (email, password, isAdminPortal = false) => {
+    const endpoint = isAdminPortal ? '/auth/admin-login' : '/auth/login';
+    const res = await api.post(endpoint, { email, password });
     localStorage.setItem('stockiq_token', res.data.token);
     localStorage.setItem('stockiq_user', JSON.stringify(res.data.user));
     setUser(res.data.user);
