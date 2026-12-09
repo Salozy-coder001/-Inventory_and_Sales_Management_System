@@ -2,11 +2,11 @@ const fs = require('fs');
 const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
 
-const dbPath = path.resolve(
-  __dirname,
-  '../../',
-  process.env.DB_PATH || './data/inventory.db'
-);
+const dbPath = process.env.DB_PATH
+  ? path.resolve(__dirname, '../../', process.env.DB_PATH)
+  : process.env.VERCEL
+    ? '/tmp/inventory.db'
+    : path.resolve(__dirname, '../../data/inventory.db');
 
 fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 

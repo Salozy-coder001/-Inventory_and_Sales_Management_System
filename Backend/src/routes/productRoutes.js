@@ -9,7 +9,9 @@ const { syncAutomatedNotifications } = require('../services/notificationService'
 
 const router = express.Router();
 
-const uploadDir = path.resolve(__dirname, '../../uploads/products');
+const uploadDir = process.env.VERCEL
+  ? '/tmp/uploads/products'
+  : path.resolve(__dirname, '../../uploads/products');
 fs.mkdirSync(uploadDir, { recursive: true });
 
 const storage = multer.diskStorage({
