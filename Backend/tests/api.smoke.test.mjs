@@ -1,0 +1,115 @@
+process.env.NODE_ENV = 'test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const app = require('../server.js');
+
+const server = app.listen(0);
+const { port } = server.address();
+const baseUrl = `http://127.0.0.1:${port}`;
+
+async function jsonFetch(path, options = {}) {
+  const res = await fetch(`${baseUrl}${path}`, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data };
+}
+
+try {
+  // 1. Health check
+  const health = await jsonFetch('/api/health');
+  assert.equal(health.status, 200);
+  assert.equal(health.data.status, 'ok');
+
+  // 2. Unauthorized guard on protected route
+  const unauth = await jsonFetch('/api/products');
+  assert.equal(unauth.status, 401);
+
+  // 3. Invalid login validation
+  const badLogin = await jsonFetch('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email: 'staff@stockiq.ng', password: '' }),
+  });
+  assert.equal(badLogin.status, 400);
+
+  // 4. Staff login + RBAC enforcement (staff cannot access admin-only staff listing)
+  const staffLogin = await jsonFetch('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email: 'staff@stockiq.ng', password: 'staff123' }),
+  });
+  assert.equal(staffLogin.status, 200);
+  const staffToken = staffLogin.data.token;
+
+  const staffForbidden = await jsonFetch('/api/auth/users', {
+    headers: { Authorization: `Bearer ${staffToken}` },
+  });
+  assert.equal(staffForbidden.status, 403);
+
+  // 5. Public login rejects admin role (403); dedicated admin-login succeeds (200)
+  const adminBlocked = await jsonFetch('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email: 'admin@stockiq.ng', password: 'admin123' }),
+  });
+  assert.equal(adminBlocked.status, 403);
+
+  const adminLogin = await jsonFetch('/api/auth/admin-login', {
+    method: 'POST',
+    body: JSON.stringify({ email: 'admin@stockiq.ng', password: 'admin123' }),
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminToken = adminLogin.data.token;
+
+  const prodName = `Smoke Item ${Date.now()}`;
+  const created = await jsonFetch('/api/products', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${adminToken}` },
+    body: JSON.stringify({
+      name: prodName,
+      category_id: 1,
+      cost_price: 1000,
+      selling_price: 1500,
+      reorder_level: 3,
+      branch_id: 1,
+      initial_stock: 10,
+    }),
+  });
+  assert.equal(created.status, 201);
+  const productId = created.data.product.id;
+
+  const updated = await jsonFetch(`/api/products/${productId}`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${adminToken}` },
+    body: JSON.stringify({ selling_price: 1750 }),
+  });
+  assert.equal(updated.status, 200);
+  assert.equal(Number(updated.data.product.selling_price), 1750);
+
+  const deleted = await jsonFetch(`/api/products/${productId}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(deleted.status, 200);
+
+  // 6. Analytics dashboard & forecasting endpoints
+  const dashboard = await jsonFetch('/api/analytics/dashboard', {
+    headers: { Authorization: `Bearer ${staffToken}` },
+  });
+  assert.equal(dashboard.status, 200);
+  assert.ok(dashboard.data && Object.keys(dashboard.data).length > 0);
+
+  const forecast = await jsonFetch('/api/analytics/forecast', {
+    headers: { Authorization: `Bearer ${staffToken}` },
+  });
+  assert.equal(forecast.status, 200);
+  assert.ok(forecast.data.forecast);
+
+  console.log('STOCKIQ_SMOKE_TESTS_PASSED');
+} finally {
+  server.close();
+}

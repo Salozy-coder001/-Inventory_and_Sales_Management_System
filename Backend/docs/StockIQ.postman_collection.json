@@ -1,0 +1,111 @@
+{
+  "info": {
+    "name": "StockIQ REST API",
+    "description": "Postman Collection for StockIQ Auth, Branches, Categories, Products CRUD, Sales POS, Analytics, and Notifications.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://stockiq-inventory-sales.vercel.app" },
+    { "key": "token", "value": "" },
+    { "key": "productId", "value": "" }
+  ],
+  "item": [
+    { "name": "Health Check", "request": { "method": "GET", "url": "{{baseUrl}}/api/health" } },
+    {
+      "name": "Auth - Login (Staff)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{ \"email\": \"staff@stockiq.ng\", \"password\": \"staff123\" }" },
+        "url": "{{baseUrl}}/api/auth/login"
+      }
+    },
+    {
+      "name": "Auth - Admin Login (Restricted)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{ \"email\": \"admin@stockiq.ng\", \"password\": \"admin123\" }" },
+        "url": "{{baseUrl}}/api/auth/admin-login"
+      }
+    },
+    {
+      "name": "Branches - List",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/branches"
+      }
+    },
+    {
+      "name": "Categories - List",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/categories"
+      }
+    },
+    {
+      "name": "Products - Search & Filter",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/products?search=HP"
+      }
+    },
+    {
+      "name": "Products - Create (Admin)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{token}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"UPS Backup 1500VA\",\n  \"category_id\": 1,\n  \"cost_price\": 45000,\n  \"selling_price\": 62000,\n  \"reorder_level\": 5,\n  \"branch_id\": 1,\n  \"initial_stock\": 12\n}"
+        },
+        "url": "{{baseUrl}}/api/products"
+      }
+    },
+    {
+      "name": "Sales - Record POS Transaction",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{token}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"branch_id\": 1,\n  \"payment_method\": \"Card\",\n  \"customer_name\": \"Walk-in Customer\",\n  \"items\": [{ \"product_id\": 1, \"quantity\": 1 }]\n}"
+        },
+        "url": "{{baseUrl}}/api/sales"
+      }
+    },
+    {
+      "name": "Analytics - Dashboard & Profit KPIs",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/analytics/dashboard"
+      }
+    },
+    {
+      "name": "Analytics - Sales Forecast",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/analytics/forecast"
+      }
+    },
+    {
+      "name": "Notifications - List",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/notifications"
+      }
+    }
+  ]
+}

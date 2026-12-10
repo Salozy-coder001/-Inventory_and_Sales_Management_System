@@ -12,9 +12,33 @@ function formatSqlDatetime(date) {
   return `${y}-${m}-${d} ${hh}:${mm}:${ss}`;
 }
 
+function ensureOwnerAdminUser() {
+  const ownerEmail = String(process.env.ADMIN_OWNER_EMAIL || '').trim().toLowerCase();
+  const ownerPassword = String(process.env.ADMIN_OWNER_PASSWORD || '').trim();
+  if (!ownerEmail || !ownerPassword) return;
+
+  const firstBranch = db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1').get();
+  const existing = db
+    .prepare('SELECT id FROM users WHERE lower(email) = lower(?)')
+    .get(ownerEmail);
+  const hash = bcrypt.hashSync(ownerPassword, 10);
+
+  if (existing) {
+    db.prepare(
+      `UPDATE users SET password_hash = ?, role = 'admin', is_active = 1 WHERE id = ?`
+    ).run(hash, existing.id);
+  } else {
+    db.prepare(
+      `INSERT INTO users (name, email, password_hash, role, branch_id, avatar_color)
+       VALUES (?, ?, ?, 'admin', ?, '#6366f1')`
+    ).run('Platform Administrator', ownerEmail, hash, firstBranch ? firstBranch.id : null);
+  }
+}
+
 function seedDatabase(force = false) {
   const existingBranches = db.prepare('SELECT COUNT(*) AS cnt FROM branches').get().cnt;
   if (existingBranches > 0 && !force) {
+    ensureOwnerAdminUser();
     return false;
   }
 
@@ -79,14 +103,6 @@ function seedDatabase(force = false) {
       b1,
       '#6366f1'
     ).lastInsertRowid;
-    insertUser.run(
-      'Salome Ozioma Onyia',
-      'oziomasalomeonyia88@gmail.com',
-      bcrypt.hashSync('Salozy@88', 10),
-      'admin',
-      b1,
-      '#6366f1'
-    );
     const staffLagosId = insertUser.run(
       'Ngozi Eze',
       'staff@stockiq.ng',
@@ -609,6 +625,7 @@ function seedDatabase(force = false) {
     }
   });
 
+  ensureOwnerAdminUser();
   syncAutomatedNotifications();
   return true;
 }
