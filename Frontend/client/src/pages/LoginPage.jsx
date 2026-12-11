@@ -113,6 +113,18 @@ export function LoginPage({ portal = 'staff' }) {
         </button>
 
         <div className="card login-card">
+          <div className="login-mobile-brand">
+            <div className="brand-icon" style={{ width: 36, height: 36 }}>
+              <img src="/app-logo.jpg" alt="StockIQ Logo" className="brand-logo-img" />
+            </div>
+            <div>
+              <div style={{ fontSize: 16, fontWeight: 800, lineHeight: 1.1 }}>StockIQ</div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                Inventory &amp; Sales Intelligence
+              </div>
+            </div>
+          </div>
+
           <div style={{ marginBottom: 22 }}>
             {isAdminPortal && (
               <span className="badge badge-accent" style={{ marginBottom: 10 }}>
