@@ -257,7 +257,17 @@ router.post('/:id/image', authenticate, requireAdmin, upload.single('image'), (r
   if (!req.file) {
     return res.status(400).json({ error: 'Image file is required' });
   }
-  const imageUrl = `/uploads/products/${req.file.filename}`;
+  let imageUrl = `/uploads/products/${req.file.filename}`;
+  try {
+    const buf = fs.readFileSync(req.file.path);
+    if (buf.length <= 400 * 1024) {
+      const mime = req.file.mimetype || 'image/jpeg';
+      imageUrl = `data:${mime};base64,${buf.toString('base64')}`;
+      fs.unlinkSync(req.file.path);
+    }
+  } catch {
+    // Keep /uploads path if inline encoding fails
+  }
   db.prepare("UPDATE products SET image_url = ?, updated_at = datetime('now') WHERE id = ?").run(
     imageUrl,
     id

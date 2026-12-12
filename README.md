@@ -2,7 +2,8 @@
 
 **Live Application:** [https://stockiq-inventory-sales.vercel.app](https://stockiq-inventory-sales.vercel.app)  
 **API Base URL:** `https://stockiq-inventory-sales.vercel.app/api`  
-**GitHub Repository:** [Salozy-coder001/-Inventory_and_Sales_Management_System](https://github.com/Salozy-coder001/-Inventory_and_Sales_Management_System)
+**GitHub Repository:** [Salozy-coder001/-Inventory_and_Sales_Management_System](https://github.com/Salozy-coder001/-Inventory_and_Sales_Management_System)  
+**Capstone Submission & Wireframes Guide:** [docs/CAPSTONE_SUBMISSION.md](docs/CAPSTONE_SUBMISSION.md)
 
 > **Capstone Narrative:** *Starts as an inventory tracker, grows into a smart business assistant, and evolves into a full business intelligence platform for SMEs.*
 

@@ -18,15 +18,42 @@ function authenticate(req, res, next) {
   const token = header.slice(7);
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
-    const user = db
-      .prepare(
-        `SELECT u.id, u.name, u.email, u.role, u.branch_id, u.avatar_color, u.is_active,
+    const selectUserSql = `SELECT u.id, u.name, u.email, u.role, u.branch_id, u.avatar_color, u.is_active,
                 b.name AS branch_name
          FROM users u
          LEFT JOIN branches b ON b.id = u.branch_id
-         WHERE u.id = ?`
-      )
-      .get(decoded.id);
+         WHERE `;
+
+    let user = db.prepare(`${selectUserSql} u.id = ?`).get(decoded.id);
+    if (!user && decoded.email) {
+      user = db
+        .prepare(`${selectUserSql} lower(u.email) = lower(?)`)
+        .get(String(decoded.email).trim());
+    }
+
+    // Re-hydrate validly signed JWT session on fresh serverless SQLite container
+    if (!user && decoded.email) {
+      const cleanEmail = String(decoded.email).trim().toLowerCase();
+      const validBranch =
+        decoded.branch_id &&
+        db.prepare('SELECT id FROM branches WHERE id = ?').get(decoded.branch_id)?.id;
+      const fallbackBranch =
+        validBranch ||
+        db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1').get()?.id ||
+        null;
+      const role = decoded.role === 'admin' ? 'admin' : 'staff';
+      db.prepare(
+        `INSERT OR IGNORE INTO users (name, email, password_hash, role, branch_id, avatar_color, is_active)
+         VALUES (?, ?, ?, ?, ?, '#6366f1', 1)`
+      ).run(
+        decoded.name || 'StockIQ User',
+        cleanEmail,
+        '$2a$10$rehydratedsessionplaceholder00000000000000000000000000',
+        role,
+        fallbackBranch
+      );
+      user = db.prepare(`${selectUserSql} lower(u.email) = lower(?)`).get(cleanEmail);
+    }
 
     if (!user || !user.is_active) {
       return res.status(401).json({ error: 'Invalid or deactivated account' });

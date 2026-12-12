@@ -7,9 +7,19 @@ const { authenticate, requireAdmin, JWT_SECRET } = require('../middleware/auth')
 const router = express.Router();
 
 function signToken(user) {
-  return jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, {
-    expiresIn: process.env.JWT_EXPIRES_IN || '7d',
-  });
+  return jwt.sign(
+    {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+      branch_id: user.branch_id ?? null,
+    },
+    JWT_SECRET,
+    {
+      expiresIn: process.env.JWT_EXPIRES_IN || '7d',
+    }
+  );
 }
 
 function sanitizeUser(u) {

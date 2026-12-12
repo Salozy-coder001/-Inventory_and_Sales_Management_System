@@ -109,6 +109,19 @@ try {
   assert.equal(forecast.status, 200);
   assert.ok(forecast.data.forecast);
 
+  // 7. Staff registration + verified-JWT re-hydration check
+  const regEmail = `smoke-staff-${Date.now()}@stockiq.ng`;
+  const regRes = await jsonFetch('/api/auth/register', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'Smoke Staff', email: regEmail, password: 'Password123!' }),
+  });
+  assert.equal(regRes.status, 201);
+  const meRes = await jsonFetch('/api/auth/me', {
+    headers: { Authorization: `Bearer ${regRes.data.token}` },
+  });
+  assert.equal(meRes.status, 200);
+  assert.equal(meRes.data.user.email, regEmail);
+
   console.log('STOCKIQ_SMOKE_TESTS_PASSED');
 } finally {
   server.close();
