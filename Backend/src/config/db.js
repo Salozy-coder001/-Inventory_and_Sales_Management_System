@@ -34,22 +34,53 @@ function adaptSqlForMysql(sql) {
     .replace(/CAST\(\s*([^\s]+)\s+AS\s+TEXT\s*\)/gi, 'CAST($1 AS CHAR)');
 }
 
-let mysqlPool = null;
-let sqliteDb = null;
+function buildMysqlPoolConfig(uriStr) {
+  const parsed = new URL(uriStr);
+  const sslMode = (
+    parsed.searchParams.get('ssl-mode') ||
+    parsed.searchParams.get('ssl') ||
+    ''
+  ).toLowerCase();
+  const isLocal = /^(localhost|127\.0\.0\.1|::1)$/i.test(parsed.hostname);
+  const disableSsl =
+    String(process.env.MYSQL_SSL || '').toLowerCase() === 'false' ||
+    sslMode === 'false' ||
+    sslMode === 'disabled' ||
+    (isLocal && String(process.env.MYSQL_SSL || '').toLowerCase() !== 'true');
 
-if (isMySql) {
-  const mysql = require('mysql2/promise');
-  mysqlPool = mysql.createPool({
-    uri: mysqlUri,
+  const config = {
+    host: parsed.hostname,
+    port: parsed.port ? Number(parsed.port) : 3306,
+    user: decodeURIComponent(parsed.username || ''),
+    password: decodeURIComponent(parsed.password || ''),
+    database: parsed.pathname ? decodeURIComponent(parsed.pathname.replace(/^\//, '')) : undefined,
     waitForConnections: true,
     connectionLimit: 10,
     dateStrings: true,
     decimalNumbers: true,
     multipleStatements: true,
-  });
+  };
+
+  if (!disableSsl) {
+    config.ssl = {
+      minVersion: 'TLSv1.2',
+      rejectUnauthorized: false,
+    };
+  }
+
+  return config;
+}
+
+let mysqlPool = null;
+let sqliteDb = null;
+
+if (isMySql) {
+  const mysql = require('mysql2/promise');
+  mysqlPool = mysql.createPool(buildMysqlPoolConfig(mysqlUri));
   mysqlPool.on('connection', (conn) => {
     conn.query(
-      "SET SESSION sql_mode=(SELECT REPLACE(@@sql_mode,'ONLY_FULL_GROUP_BY',''))"
+      "SET SESSION sql_mode=(SELECT REPLACE(@@sql_mode,'ONLY_FULL_GROUP_BY',''))",
+      () => {}
     );
   });
 } else {
