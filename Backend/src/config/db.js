@@ -1,21 +1,283 @@
 const fs = require('fs');
 const path = require('path');
-const { DatabaseSync } = require('node:sqlite');
 
-const dbPath = process.env.DB_PATH
-  ? path.resolve(__dirname, '../../', process.env.DB_PATH)
-  : process.env.VERCEL
-    ? '/tmp/inventory.db'
-    : path.resolve(__dirname, '../../data/inventory.db');
+function resolveMysqlUri() {
+  const url = process.env.DATABASE_URL || process.env.MYSQL_URL || '';
+  if (url && /^mysql(\+[^:]+)?:\/\//i.test(url)) {
+    return url.replace(/^mysql\+[^:]+:\/\//i, 'mysql://');
+  }
+  if (process.env.MYSQL_HOST && process.env.MYSQL_DATABASE) {
+    const user = encodeURIComponent(process.env.MYSQL_USER || 'root');
+    const pass = encodeURIComponent(process.env.MYSQL_PASSWORD || '');
+    const port = process.env.MYSQL_PORT || '3306';
+    return `mysql://${user}:${pass}@${process.env.MYSQL_HOST}:${port}/${process.env.MYSQL_DATABASE}`;
+  }
+  return null;
+}
 
-fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+const mysqlUri = resolveMysqlUri();
+const isMySql = Boolean(mysqlUri);
+const dbDialect = isMySql ? 'mysql' : 'sqlite';
 
-const db = new DatabaseSync(dbPath);
-db.exec('PRAGMA foreign_keys = ON;');
-db.exec('PRAGMA journal_mode = WAL;');
+function adaptSqlForMysql(sql) {
+  return sql
+    .replace(/INSERT\s+OR\s+IGNORE\s+INTO/gi, 'INSERT IGNORE INTO')
+    .replace(
+      /ON\s+CONFLICT\s*\(\s*branch_id\s*,\s*product_id\s*\)\s+DO\s+NOTHING/gi,
+      'ON DUPLICATE KEY UPDATE branch_id = branch_id'
+    )
+    .replace(/datetime\(\s*'now'\s*,\s*'-(\d+)\s+days?'\s*\)/gi, 'DATE_SUB(NOW(), INTERVAL $1 DAY)')
+    .replace(/datetime\(\s*'now'\s*\)/gi, 'NOW()')
+    .replace(/date\(\s*'now'\s*\)/gi, 'CURDATE()')
+    .replace(/strftime\(\s*'%Y-%m'\s*,\s*'now'\s*\)/gi, "DATE_FORMAT(NOW(), '%Y-%m')")
+    .replace(/strftime\(\s*'%Y-%m'\s*,\s*([^)]+)\)/gi, "DATE_FORMAT($1, '%Y-%m')")
+    .replace(/CAST\(\s*([^\s]+)\s+AS\s+TEXT\s*\)/gi, 'CAST($1 AS CHAR)');
+}
 
-function initSchema() {
-  db.exec(`
+let mysqlPool = null;
+let sqliteDb = null;
+
+if (isMySql) {
+  const mysql = require('mysql2/promise');
+  mysqlPool = mysql.createPool({
+    uri: mysqlUri,
+    waitForConnections: true,
+    connectionLimit: 10,
+    dateStrings: true,
+    decimalNumbers: true,
+    multipleStatements: true,
+  });
+  mysqlPool.on('connection', (conn) => {
+    conn.query(
+      "SET SESSION sql_mode=(SELECT REPLACE(@@sql_mode,'ONLY_FULL_GROUP_BY',''))"
+    );
+  });
+} else {
+  const { DatabaseSync } = require('node:sqlite');
+  const dbPath = process.env.DB_PATH
+    ? path.resolve(__dirname, '../../', process.env.DB_PATH)
+    : process.env.VERCEL
+      ? '/tmp/inventory.db'
+      : path.resolve(__dirname, '../../data/inventory.db');
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  sqliteDb = new DatabaseSync(dbPath);
+  sqliteDb.exec('PRAGMA foreign_keys = ON;');
+  sqliteDb.exec('PRAGMA journal_mode = WAL;');
+}
+
+function makeRunner(conn = null) {
+  if (isMySql) {
+    const execTarget = conn || mysqlPool;
+    return {
+      async queryAll(sql, params = []) {
+        const [rows] = await execTarget.query(adaptSqlForMysql(sql), params);
+        return rows;
+      },
+      async queryOne(sql, params = []) {
+        const [rows] = await execTarget.query(adaptSqlForMysql(sql), params);
+        return rows[0] || null;
+      },
+      async execute(sql, params = []) {
+        const [res] = await execTarget.query(adaptSqlForMysql(sql), params);
+        return {
+          lastInsertRowid: res.insertId ?? null,
+          insertId: res.insertId ?? null,
+          changes: res.affectedRows ?? 0,
+        };
+      },
+      async execRaw(sql) {
+        await execTarget.query(sql);
+      },
+    };
+  }
+
+  return {
+    async queryAll(sql, params = []) {
+      return sqliteDb.prepare(sql).all(...params);
+    },
+    async queryOne(sql, params = []) {
+      return sqliteDb.prepare(sql).get(...params) || null;
+    },
+    async execute(sql, params = []) {
+      const info = sqliteDb.prepare(sql).run(...params);
+      return {
+        lastInsertRowid: Number(info.lastInsertRowid),
+        insertId: Number(info.lastInsertRowid),
+        changes: Number(info.changes ?? 0),
+      };
+    },
+    async execRaw(sql) {
+      sqliteDb.exec(sql);
+    },
+  };
+}
+
+const defaultRunner = makeRunner();
+
+async function runInTransaction(fn) {
+  if (isMySql) {
+    const conn = await mysqlPool.getConnection();
+    await conn.query(
+      "SET SESSION sql_mode=(SELECT REPLACE(@@sql_mode,'ONLY_FULL_GROUP_BY',''))"
+    );
+    await conn.beginTransaction();
+    try {
+      const tx = makeRunner(conn);
+      const result = await fn(tx);
+      await conn.commit();
+      return result;
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  }
+
+  sqliteDb.exec('BEGIN IMMEDIATE');
+  try {
+    const result = await fn(defaultRunner);
+    sqliteDb.exec('COMMIT');
+    return result;
+  } catch (err) {
+    sqliteDb.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+async function initSchema() {
+  if (isMySql) {
+    const statements = [
+      `CREATE TABLE IF NOT EXISTS branches (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        code VARCHAR(40) NOT NULL UNIQUE,
+        name VARCHAR(150) NOT NULL,
+        city VARCHAR(120) NOT NULL,
+        address VARCHAR(255) DEFAULT '',
+        phone VARCHAR(60) DEFAULT '',
+        manager_name VARCHAR(150) DEFAULT '',
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`,
+      `CREATE TABLE IF NOT EXISTS users (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        name VARCHAR(150) NOT NULL,
+        email VARCHAR(191) NOT NULL UNIQUE,
+        password_hash VARCHAR(255) NOT NULL,
+        role ENUM('admin', 'staff') NOT NULL DEFAULT 'staff',
+        branch_id INT NULL,
+        avatar_color VARCHAR(20) DEFAULT '#6366f1',
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT fk_users_branch FOREIGN KEY (branch_id) REFERENCES branches(id) ON DELETE SET NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS categories (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        name VARCHAR(120) NOT NULL UNIQUE,
+        description TEXT,
+        color VARCHAR(20) DEFAULT '#6366f1',
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )`,
+      `CREATE TABLE IF NOT EXISTS products (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        product_code VARCHAR(60) NOT NULL UNIQUE,
+        barcode VARCHAR(80) NOT NULL UNIQUE,
+        name VARCHAR(191) NOT NULL,
+        category_id INT NULL,
+        cost_price DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+        selling_price DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+        reorder_level INT NOT NULL DEFAULT 8,
+        unit VARCHAR(40) DEFAULT 'pcs',
+        supplier VARCHAR(150) DEFAULT '',
+        description TEXT,
+        image_url MEDIUMTEXT,
+        is_active TINYINT(1) NOT NULL DEFAULT 1,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        CONSTRAINT fk_products_category FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS branch_inventory (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        branch_id INT NOT NULL,
+        product_id INT NOT NULL,
+        quantity INT NOT NULL DEFAULT 0,
+        last_restocked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY uq_branch_product (branch_id, product_id),
+        CONSTRAINT fk_bi_branch FOREIGN KEY (branch_id) REFERENCES branches(id) ON DELETE CASCADE,
+        CONSTRAINT fk_bi_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+      )`,
+      `CREATE TABLE IF NOT EXISTS sales (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        receipt_number INT NOT NULL UNIQUE,
+        branch_id INT NOT NULL,
+        cashier_id INT NULL,
+        customer_name VARCHAR(150) DEFAULT 'Walk-in Customer',
+        customer_phone VARCHAR(60) DEFAULT '',
+        payment_method VARCHAR(60) NOT NULL DEFAULT 'Cash',
+        subtotal DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+        discount DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+        tax DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+        total_revenue DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+        total_cost DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+        total_profit DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+        profit_margin DECIMAL(6,2) NOT NULL DEFAULT 0.00,
+        notes TEXT,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT fk_sales_branch FOREIGN KEY (branch_id) REFERENCES branches(id),
+        CONSTRAINT fk_sales_cashier FOREIGN KEY (cashier_id) REFERENCES users(id) ON DELETE SET NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS sale_items (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        sale_id INT NOT NULL,
+        product_id INT NOT NULL,
+        product_code VARCHAR(60) NOT NULL,
+        product_name VARCHAR(191) NOT NULL,
+        quantity INT NOT NULL,
+        unit_price DECIMAL(12,2) NOT NULL,
+        unit_cost DECIMAL(12,2) NOT NULL,
+        line_revenue DECIMAL(12,2) NOT NULL,
+        line_cost DECIMAL(12,2) NOT NULL,
+        line_profit DECIMAL(12,2) NOT NULL,
+        CONSTRAINT fk_si_sale FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE,
+        CONSTRAINT fk_si_product FOREIGN KEY (product_id) REFERENCES products(id)
+      )`,
+      `CREATE TABLE IF NOT EXISTS stock_movements (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        branch_id INT NOT NULL,
+        product_id INT NOT NULL,
+        user_id INT NULL,
+        type ENUM('sale', 'restock', 'adjustment', 'transfer_in', 'transfer_out') NOT NULL,
+        quantity_change INT NOT NULL,
+        previous_qty INT NOT NULL,
+        new_qty INT NOT NULL,
+        reference VARCHAR(120) DEFAULT '',
+        note TEXT,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT fk_sm_branch FOREIGN KEY (branch_id) REFERENCES branches(id) ON DELETE CASCADE,
+        CONSTRAINT fk_sm_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
+        CONSTRAINT fk_sm_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS notifications (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        type ENUM('low_stock', 'out_of_stock', 'best_seller', 'new_sale', 'restock_recommended', 'system') NOT NULL,
+        severity ENUM('warning', 'critical', 'info', 'success') NOT NULL DEFAULT 'info',
+        title VARCHAR(191) NOT NULL,
+        message TEXT NOT NULL,
+        branch_id INT NULL,
+        product_id INT NULL,
+        is_read TINYINT(1) NOT NULL DEFAULT 0,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT fk_notif_branch FOREIGN KEY (branch_id) REFERENCES branches(id) ON DELETE CASCADE,
+        CONSTRAINT fk_notif_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+      )`,
+    ];
+    for (const stmt of statements) {
+      await mysqlPool.query(stmt);
+    }
+    return;
+  }
+
+  sqliteDb.exec(`
     CREATE TABLE IF NOT EXISTS branches (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       code TEXT UNIQUE NOT NULL,
@@ -143,18 +405,13 @@ function initSchema() {
   `);
 }
 
-function runInTransaction(fn) {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = fn();
-    db.exec('COMMIT');
-    return result;
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
-}
-
-initSchema();
-
-module.exports = { db, runInTransaction, initSchema };
+module.exports = {
+  isMySql,
+  dbDialect,
+  queryAll: defaultRunner.queryAll,
+  queryOne: defaultRunner.queryOne,
+  execute: defaultRunner.execute,
+  execRaw: defaultRunner.execRaw,
+  runInTransaction,
+  initSchema,
+};

@@ -73,9 +73,9 @@ Capstone Project 2/
 | `stock_movements` | `id` | `product_id -> products.id`, `branch_id -> branches.id`, `user_id -> users.id` |
 | `notifications` | `id` | `branch_id -> branches.id`, `product_id -> products.id` |
 
-### MySQL Configuration & Known Serverless Limitation
-- **MySQL 8+ Schema:** [`Backend/docs/schema.mysql.sql`](Backend/docs/schema.mysql.sql) defines all 9 tables, foreign keys, constraints, and sample inspection SQL queries for MySQL deployment.
-- **Known Limitation (Current Live Deployment):** The live Vercel deployment initializes and seeds SQLite (`/tmp/inventory.db` via Node's built-in `node:sqlite`) so the showcase boots without external database provisioning. Because Vercel Serverless `/tmp` resets on cold container recycles, runtime writes persist within warm instances and reset on cold starts until an external MySQL database is attached.
+### MySQL 8+ Driver & Dual-Mode Runtime
+- **Native MySQL 8+ Runtime & Schema:** [`Backend/docs/schema.mysql.sql`](Backend/docs/schema.mysql.sql) defines all 9 tables, foreign keys, constraints, and sample inspection SQL queries for MySQL deployment. The backend [`Backend/src/config/db.js`](Backend/src/config/db.js) uses `mysql2/promise` automatically whenever `DATABASE_URL="mysql://..."` (or `MYSQL_HOST` / `MYSQL_USER` / `MYSQL_PASSWORD` / `MYSQL_DATABASE`) is configured, creating the 9 tables and seeding initial multi-branch data into MySQL automatically.
+- **Zero-Config Fallback (Current Vercel Live Demo):** When no external `DATABASE_URL` is configured in environment variables, [`Backend/src/config/db.js`](Backend/src/config/db.js) falls back to Node's built-in `node:sqlite` (`/tmp/inventory.db` on Vercel) so the live showcase boots without external DB provisioning. Attaching any managed MySQL 8+ database (`DATABASE_URL=mysql://...`) in Vercel switches `/api/health` (`database: "mysql"`) to persistent cloud MySQL immediately with zero code changes.
 
 ---
 
@@ -139,4 +139,4 @@ Capstone Project 2/
 
 ## Acknowledgments
 
-Built with React, Vite, Tailwind CSS, Recharts, JsBarcode, qrcode, jsPDF, SheetJS (`xlsx`), Node.js, Express, `node:sqlite`, `bcryptjs`, `jsonwebtoken`, `helmet`, and `multer`.
+Built with React, Vite, Tailwind CSS, Recharts, JsBarcode, qrcode, jsPDF, SheetJS (`xlsx`), Node.js, Express, `mysql2` / `node:sqlite`, `bcryptjs`, `jsonwebtoken`, `helmet`, and `multer`.

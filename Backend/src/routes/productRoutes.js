@@ -2,7 +2,7 @@ const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const multer = require('multer');
-const { db, runInTransaction } = require('../config/db');
+const { queryAll, queryOne, execute, runInTransaction } = require('../config/db');
 const { authenticate, requireAdmin } = require('../middleware/auth');
 const { getPredictiveStockAlerts } = require('../services/analyticsService');
 const { syncAutomatedNotifications } = require('../services/notificationService');
@@ -36,33 +36,33 @@ const upload = multer({
   },
 });
 
-function generateProductCode(name) {
+async function generateProductCode(name) {
   const prefix = (name || 'PRD')
     .replace(/[^A-Za-z]/g, '')
     .slice(0, 3)
     .toUpperCase()
     .padEnd(3, 'X');
-  const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM products').get();
-  let num = (countRow?.cnt || 0) + 1;
+  const countRow = await queryOne('SELECT COUNT(*) AS cnt FROM products');
+  let num = Number(countRow?.cnt || 0) + 1;
   let candidate = `${prefix}${String(num).padStart(3, '0')}`;
-  while (db.prepare('SELECT id FROM products WHERE product_code = ?').get(candidate)) {
+  while (await queryOne('SELECT id FROM products WHERE product_code = ?', [candidate])) {
     num += 1;
     candidate = `${prefix}${String(num).padStart(3, '0')}`;
   }
   return candidate;
 }
 
-function generateBarcode(productCode) {
+async function generateBarcode(productCode) {
   const clean = (productCode || 'PRD001').toUpperCase().replace(/[^A-Z0-9]/g, '');
   let candidate = `SIQ-${clean}`;
   let suffix = 1;
-  while (db.prepare('SELECT id FROM products WHERE barcode = ?').get(candidate)) {
+  while (await queryOne('SELECT id FROM products WHERE barcode = ?', [candidate])) {
     candidate = `SIQ-${clean}-${suffix++}`;
   }
   return candidate;
 }
 
-router.get('/', authenticate, (req, res) => {
+router.get('/', authenticate, async (req, res) => {
   const { branchId, categoryId, search, includeInactive } = req.query;
 
   const conditions = [];
@@ -83,42 +83,37 @@ router.get('/', authenticate, (req, res) => {
 
   const where = conditions.length ? 'WHERE ' + conditions.join(' AND ') : '';
 
-  const products = db
-    .prepare(
-      `SELECT
-        p.*,
-        c.name AS category_name,
-        c.color AS category_color
-       FROM products p
-       LEFT JOIN categories c ON c.id = p.category_id
-       ${where}
-       ORDER BY p.id DESC`
-    )
-    .all(...params);
+  const products = await queryAll(
+    `SELECT
+      p.*,
+      c.name AS category_name,
+      c.color AS category_color
+     FROM products p
+     LEFT JOIN categories c ON c.id = p.category_id
+     ${where}
+     ORDER BY p.id DESC`,
+    params
+  );
 
-  const inventoryRows = db
-    .prepare(
-      `SELECT bi.product_id, bi.branch_id, bi.quantity, b.name AS branch_name, b.code AS branch_code
-       FROM branch_inventory bi
-       JOIN branches b ON b.id = bi.branch_id
-       WHERE b.is_active = 1`
-    )
-    .all();
+  const inventoryRows = await queryAll(
+    `SELECT bi.product_id, bi.branch_id, bi.quantity, b.name AS branch_name, b.code AS branch_code
+     FROM branch_inventory bi
+     JOIN branches b ON b.id = bi.branch_id
+     WHERE b.is_active = 1`
+  );
 
-  const sales30dRows = db
-    .prepare(
-      `SELECT
-        si.product_id,
-        s.branch_id,
-        SUM(si.quantity) AS sold_30d
-       FROM sale_items si
-       JOIN sales s ON s.id = si.sale_id
-       WHERE s.created_at >= datetime('now', '-30 days')
-       GROUP BY si.product_id, s.branch_id`
-    )
-    .all();
+  const sales30dRows = await queryAll(
+    `SELECT
+      si.product_id,
+      s.branch_id,
+      SUM(si.quantity) AS sold_30d
+     FROM sale_items si
+     JOIN sales s ON s.id = si.sale_id
+     WHERE s.created_at >= datetime('now', '-30 days')
+     GROUP BY si.product_id, s.branch_id`
+  );
 
-  const alerts = getPredictiveStockAlerts(branchId || null);
+  const alerts = await getPredictiveStockAlerts(branchId || null);
   const alertMap = new Map();
   for (const a of alerts) {
     const existing = alertMap.get(a.product_id);
@@ -173,60 +168,57 @@ router.get('/', authenticate, (req, res) => {
   res.json({ products: enriched });
 });
 
-router.get('/movements', authenticate, (req, res) => {
+router.get('/movements', authenticate, async (req, res) => {
   const { branchId, limit = 40 } = req.query;
   const safeLimit = Math.min(500, Math.max(1, parseInt(limit, 10) || 40));
   const branchCond = branchId ? 'WHERE sm.branch_id = ?' : '';
   const params = branchId ? [Number(branchId), safeLimit] : [safeLimit];
 
-  const movements = db
-    .prepare(
-      `SELECT
-        sm.*,
-        b.name AS branch_name,
-        p.name AS product_name,
-        p.product_code,
-        u.name AS user_name
-       FROM stock_movements sm
-       JOIN branches b ON b.id = sm.branch_id
-       JOIN products p ON p.id = sm.product_id
-       LEFT JOIN users u ON u.id = sm.user_id
-       ${branchCond}
-       ORDER BY sm.created_at DESC, sm.id DESC
-       LIMIT ?`
-    )
-    .all(...params);
+  const movements = await queryAll(
+    `SELECT
+      sm.*,
+      b.name AS branch_name,
+      p.name AS product_name,
+      p.product_code,
+      u.name AS user_name
+     FROM stock_movements sm
+     JOIN branches b ON b.id = sm.branch_id
+     JOIN products p ON p.id = sm.product_id
+     LEFT JOIN users u ON u.id = sm.user_id
+     ${branchCond}
+     ORDER BY sm.created_at DESC, sm.id DESC
+     LIMIT ?`,
+    params
+  );
 
   res.json({ movements });
 });
 
-router.get('/lookup/:code', authenticate, (req, res) => {
+router.get('/lookup/:code', authenticate, async (req, res) => {
   const code = req.params.code.trim();
   const branchId = req.query.branchId ? Number(req.query.branchId) : null;
 
-  const product = db
-    .prepare(
-      `SELECT p.*, c.name AS category_name
-       FROM products p
-       LEFT JOIN categories c ON c.id = p.category_id
-       WHERE p.is_active = 1 AND (lower(p.barcode) = lower(?) OR lower(p.product_code) = lower(?))
-       LIMIT 1`
-    )
-    .get(code, code);
+  const product = await queryOne(
+    `SELECT p.*, c.name AS category_name
+     FROM products p
+     LEFT JOIN categories c ON c.id = p.category_id
+     WHERE p.is_active = 1 AND (lower(p.barcode) = lower(?) OR lower(p.product_code) = lower(?))
+     LIMIT 1`,
+    [code, code]
+  );
 
   if (!product) {
     return res.status(404).json({ error: `No product found matching barcode or ID "${code}"` });
   }
 
-  const branchStocks = db
-    .prepare(
-      `SELECT bi.branch_id, b.name AS branch_name, b.city, bi.quantity
-       FROM branch_inventory bi
-       JOIN branches b ON b.id = bi.branch_id
-       WHERE bi.product_id = ? AND b.is_active = 1
-       ORDER BY b.id ASC`
-    )
-    .all(product.id);
+  const branchStocks = await queryAll(
+    `SELECT bi.branch_id, b.name AS branch_name, b.city, bi.quantity
+     FROM branch_inventory bi
+     JOIN branches b ON b.id = bi.branch_id
+     WHERE bi.product_id = ? AND b.is_active = 1
+     ORDER BY b.id ASC`,
+    [product.id]
+  );
 
   let availableStock = 0;
   if (branchId) {
@@ -245,9 +237,9 @@ router.get('/lookup/:code', authenticate, (req, res) => {
   });
 });
 
-router.post('/:id/image', authenticate, requireAdmin, upload.single('image'), (req, res) => {
+router.post('/:id/image', authenticate, requireAdmin, upload.single('image'), async (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT id, image_url FROM products WHERE id = ?').get(id);
+  const existing = await queryOne('SELECT id, image_url FROM products WHERE id = ?', [id]);
   if (!existing) {
     if (req.file && fs.existsSync(req.file.path)) {
       fs.unlinkSync(req.file.path);
@@ -268,21 +260,21 @@ router.post('/:id/image', authenticate, requireAdmin, upload.single('image'), (r
   } catch {
     // Keep /uploads path if inline encoding fails
   }
-  db.prepare("UPDATE products SET image_url = ?, updated_at = datetime('now') WHERE id = ?").run(
+  await execute("UPDATE products SET image_url = ?, updated_at = datetime('now') WHERE id = ?", [
     imageUrl,
-    id
-  );
+    id,
+  ]);
   if (existing.image_url && existing.image_url.startsWith('/uploads/products/')) {
     const oldPath = path.resolve(uploadDir, path.basename(existing.image_url));
     if (oldPath.startsWith(uploadDir + path.sep) && fs.existsSync(oldPath)) {
       fs.unlinkSync(oldPath);
     }
   }
-  const updated = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
+  const updated = await queryOne('SELECT * FROM products WHERE id = ?', [id]);
   res.json({ image_url: imageUrl, product: updated });
 });
 
-router.post('/', authenticate, requireAdmin, (req, res) => {
+router.post('/', authenticate, requireAdmin, async (req, res) => {
   const {
     product_code,
     barcode,
@@ -307,24 +299,23 @@ router.post('/', authenticate, requireAdmin, (req, res) => {
     return res.status(400).json({ error: 'Cost and selling prices must be non-negative numbers' });
   }
 
-  const finalCode = (product_code && product_code.trim().toUpperCase()) || generateProductCode(name);
-  const finalBarcode = (barcode && barcode.trim().toUpperCase()) || generateBarcode(finalCode);
+  const finalCode = (product_code && product_code.trim().toUpperCase()) || (await generateProductCode(name));
+  const finalBarcode = (barcode && barcode.trim().toUpperCase()) || (await generateBarcode(finalCode));
 
-  const dup = db
-    .prepare('SELECT id FROM products WHERE lower(product_code) = lower(?) OR lower(barcode) = lower(?)')
-    .get(finalCode, finalBarcode);
+  const dup = await queryOne(
+    'SELECT id FROM products WHERE lower(product_code) = lower(?) OR lower(barcode) = lower(?)',
+    [finalCode, finalBarcode]
+  );
   if (dup) {
     return res.status(409).json({ error: 'Product ID or Barcode already exists' });
   }
 
-  const productId = runInTransaction(() => {
-    const info = db
-      .prepare(
-        `INSERT INTO products
-         (product_code, barcode, name, category_id, cost_price, selling_price, reorder_level, unit, supplier, description)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
+  const productId = await runInTransaction(async (tx) => {
+    const info = await tx.execute(
+      `INSERT INTO products
+       (product_code, barcode, name, category_id, cost_price, selling_price, reorder_level, unit, supplier, description)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
         finalCode,
         finalBarcode,
         name.trim(),
@@ -334,40 +325,40 @@ router.post('/', authenticate, requireAdmin, (req, res) => {
         reorder_level !== undefined ? Number(reorder_level) : 8,
         (unit || 'pcs').trim(),
         (supplier || '').trim(),
-        (description || '').trim()
-      );
+        (description || '').trim(),
+      ]
+    );
 
     const pid = info.lastInsertRowid;
-    const branches = db.prepare('SELECT id FROM branches WHERE is_active = 1').all();
+    const branches = await tx.queryAll('SELECT id FROM branches WHERE is_active = 1');
     const stockMap = initial_stock && typeof initial_stock === 'object' ? initial_stock : {};
-
-    const invStmt = db.prepare(
-      'INSERT INTO branch_inventory (branch_id, product_id, quantity) VALUES (?, ?, ?)'
-    );
-    const movStmt = db.prepare(
-      `INSERT INTO stock_movements (branch_id, product_id, user_id, type, quantity_change, previous_qty, new_qty, reference, note)
-       VALUES (?, ?, ?, 'restock', ?, 0, ?, ?, 'Initial stock on product creation')`
-    );
 
     for (const b of branches) {
       const qty = Math.max(0, Number(stockMap[b.id] ?? stockMap[String(b.id)] ?? 0) || 0);
-      invStmt.run(b.id, pid, qty);
+      await tx.execute(
+        'INSERT INTO branch_inventory (branch_id, product_id, quantity) VALUES (?, ?, ?)',
+        [b.id, pid, qty]
+      );
       if (qty > 0) {
-        movStmt.run(b.id, pid, req.user.id, qty, qty, `INIT-${finalCode}`);
+        await tx.execute(
+          `INSERT INTO stock_movements (branch_id, product_id, user_id, type, quantity_change, previous_qty, new_qty, reference, note)
+           VALUES (?, ?, ?, 'restock', ?, 0, ?, ?, 'Initial stock on product creation')`,
+          [b.id, pid, req.user.id, qty, qty, `INIT-${finalCode}`]
+        );
       }
     }
 
     return pid;
   });
 
-  syncAutomatedNotifications();
-  const created = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
+  await syncAutomatedNotifications();
+  const created = await queryOne('SELECT * FROM products WHERE id = ?', [productId]);
   res.status(201).json({ product: created });
 });
 
-router.put('/:id', authenticate, requireAdmin, (req, res) => {
+router.put('/:id', authenticate, requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
+  const existing = await queryOne('SELECT * FROM products WHERE id = ?', [id]);
   if (!existing) {
     return res.status(404).json({ error: 'Product not found' });
   }
@@ -404,56 +395,60 @@ router.put('/:id', authenticate, requireAdmin, (req, res) => {
       ? barcode.trim().toUpperCase()
       : existing.barcode;
   if (nextBarcode !== existing.barcode) {
-    const dupBarcode = db
-      .prepare('SELECT id FROM products WHERE lower(barcode) = lower(?) AND id != ?')
-      .get(nextBarcode, id);
+    const dupBarcode = await queryOne(
+      'SELECT id FROM products WHERE lower(barcode) = lower(?) AND id != ?',
+      [nextBarcode, id]
+    );
     if (dupBarcode) {
       return res.status(409).json({ error: 'Barcode already belongs to another product' });
     }
   }
 
-  db.prepare(
+  await execute(
     `UPDATE products
      SET name = ?, category_id = ?, cost_price = ?, selling_price = ?, reorder_level = ?,
          unit = ?, supplier = ?, description = ?, barcode = ?, is_active = ?, updated_at = datetime('now')
-     WHERE id = ?`
-  ).run(
-    (typeof name === 'string' && name.trim()) || existing.name,
-    category_id !== undefined ? (category_id ? Number(category_id) : null) : existing.category_id,
-    nextCost,
-    nextPrice,
-    Math.round(nextReorder),
-    (typeof unit === 'string' && unit.trim()) || existing.unit,
-    supplier !== undefined ? String(supplier ?? '').trim() : existing.supplier,
-    description !== undefined ? String(description ?? '').trim() : existing.description,
-    nextBarcode,
-    is_active !== undefined ? (is_active ? 1 : 0) : existing.is_active,
-    id
+     WHERE id = ?`,
+    [
+      (typeof name === 'string' && name.trim()) || existing.name,
+      category_id !== undefined ? (category_id ? Number(category_id) : null) : existing.category_id,
+      nextCost,
+      nextPrice,
+      Math.round(nextReorder),
+      (typeof unit === 'string' && unit.trim()) || existing.unit,
+      supplier !== undefined ? String(supplier ?? '').trim() : existing.supplier,
+      description !== undefined ? String(description ?? '').trim() : existing.description,
+      nextBarcode,
+      is_active !== undefined ? (is_active ? 1 : 0) : existing.is_active,
+      id,
+    ]
   );
 
-  syncAutomatedNotifications();
-  const updated = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
+  await syncAutomatedNotifications();
+  const updated = await queryOne('SELECT * FROM products WHERE id = ?', [id]);
   res.json({ product: updated });
 });
 
-router.delete('/:id', authenticate, requireAdmin, (req, res) => {
+router.delete('/:id', authenticate, requireAdmin, async (req, res) => {
   const id = Number(req.params.id);
-  const existing = db.prepare('SELECT id FROM products WHERE id = ?').get(id);
+  const existing = await queryOne('SELECT id FROM products WHERE id = ?', [id]);
   if (!existing) {
     return res.status(404).json({ error: 'Product not found' });
   }
 
-  const hasSales = db.prepare('SELECT 1 FROM sale_items WHERE product_id = ? LIMIT 1').get(id);
+  const hasSales = await queryOne('SELECT 1 AS x FROM sale_items WHERE product_id = ? LIMIT 1', [id]);
   if (hasSales) {
-    db.prepare("UPDATE products SET is_active = 0, updated_at = datetime('now') WHERE id = ?").run(id);
+    await execute("UPDATE products SET is_active = 0, updated_at = datetime('now') WHERE id = ?", [
+      id,
+    ]);
     return res.json({ message: 'Product archived (has historical sales records)' });
   }
 
-  db.prepare('DELETE FROM products WHERE id = ?').run(id);
+  await execute('DELETE FROM products WHERE id = ?', [id]);
   res.json({ message: 'Product deleted permanently' });
 });
 
-router.post('/:id/adjust-stock', authenticate, (req, res) => {
+router.post('/:id/adjust-stock', authenticate, async (req, res) => {
   const productId = Number(req.params.id);
   const { branch_id, quantity_change, mode = 'add', note } = req.body;
   const qtyVal = Number(quantity_change);
@@ -462,28 +457,30 @@ router.post('/:id/adjust-stock', authenticate, (req, res) => {
     return res.status(400).json({ error: 'Branch ID and valid quantity are required' });
   }
 
-  const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
+  const product = await queryOne('SELECT * FROM products WHERE id = ?', [productId]);
   if (!product) {
     return res.status(404).json({ error: 'Product not found' });
   }
 
-  const branch = db.prepare('SELECT * FROM branches WHERE id = ?').get(Number(branch_id));
+  const branch = await queryOne('SELECT * FROM branches WHERE id = ?', [Number(branch_id)]);
   if (!branch) {
     return res.status(404).json({ error: 'Branch not found' });
   }
 
   let resultPayload;
   try {
-    resultPayload = runInTransaction(() => {
-      db.prepare(
+    resultPayload = await runInTransaction(async (tx) => {
+      await tx.execute(
         `INSERT INTO branch_inventory (branch_id, product_id, quantity)
          VALUES (?, ?, 0)
-         ON CONFLICT(branch_id, product_id) DO NOTHING`
-      ).run(branch.id, productId);
+         ON CONFLICT(branch_id, product_id) DO NOTHING`,
+        [branch.id, productId]
+      );
 
-      const inv = db
-        .prepare('SELECT quantity FROM branch_inventory WHERE branch_id = ? AND product_id = ?')
-        .get(branch.id, productId);
+      const inv = await tx.queryOne(
+        'SELECT quantity FROM branch_inventory WHERE branch_id = ? AND product_id = ?',
+        [branch.id, productId]
+      );
       const prevQty = inv ? inv.quantity : 0;
 
       const newQty = mode === 'set' ? Math.max(0, Math.round(qtyVal)) : prevQty + Math.round(qtyVal);
@@ -494,31 +491,33 @@ router.post('/:id/adjust-stock', authenticate, (req, res) => {
       const delta = newQty - prevQty;
       const moveType = delta >= 0 ? 'restock' : 'adjustment';
 
-      db.prepare(
-        "UPDATE branch_inventory SET quantity = ?, last_restocked_at = CASE WHEN ? > 0 THEN datetime('now') ELSE last_restocked_at END WHERE branch_id = ? AND product_id = ?"
-      ).run(newQty, delta, branch.id, productId);
-
-      db.prepare(
-        `INSERT INTO stock_movements (branch_id, product_id, user_id, type, quantity_change, previous_qty, new_qty, reference, note)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        branch.id,
-        productId,
-        req.user.id,
-        moveType,
-        delta,
-        prevQty,
-        newQty,
-        `ADJ-${Date.now().toString().slice(-6)}`,
-        String(note ?? '').trim() || (delta >= 0 ? 'Stock replenishment' : 'Manual stock adjustment')
+      await tx.execute(
+        "UPDATE branch_inventory SET quantity = ?, last_restocked_at = CASE WHEN ? > 0 THEN datetime('now') ELSE last_restocked_at END WHERE branch_id = ? AND product_id = ?",
+        [newQty, delta, branch.id, productId]
       );
 
-      // Clear resolved out-of-stock or low-stock notifications if restocked above threshold
+      await tx.execute(
+        `INSERT INTO stock_movements (branch_id, product_id, user_id, type, quantity_change, previous_qty, new_qty, reference, note)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          branch.id,
+          productId,
+          req.user.id,
+          moveType,
+          delta,
+          prevQty,
+          newQty,
+          `ADJ-${Date.now().toString().slice(-6)}`,
+          String(note ?? '').trim() || (delta >= 0 ? 'Stock replenishment' : 'Manual stock adjustment'),
+        ]
+      );
+
       if (newQty > product.reorder_level) {
-        db.prepare(
+        await tx.execute(
           `UPDATE notifications SET is_read = 1
-           WHERE branch_id = ? AND product_id = ? AND type IN ('low_stock', 'out_of_stock')`
-        ).run(branch.id, productId);
+           WHERE branch_id = ? AND product_id = ? AND type IN ('low_stock', 'out_of_stock')`,
+          [branch.id, productId]
+        );
       }
 
       return { previous_qty: prevQty, new_qty: newQty, quantity_change: delta };
@@ -530,7 +529,7 @@ router.post('/:id/adjust-stock', authenticate, (req, res) => {
     throw err;
   }
 
-  syncAutomatedNotifications();
+  await syncAutomatedNotifications();
   res.json({
     message: `Updated ${product.name} at ${branch.name} to ${resultPayload.new_qty} units`,
     ...resultPayload,

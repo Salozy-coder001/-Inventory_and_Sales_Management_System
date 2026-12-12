@@ -6,7 +6,7 @@ const helmet = require('helmet');
 const morgan = require('morgan');
 const rateLimit = require('express-rate-limit');
 
-const { initSchema } = require('./src/config/db');
+const { initSchema, dbDialect } = require('./src/config/db');
 const { seedDatabase } = require('./src/seed');
 
 const authRoutes = require('./src/routes/authRoutes');
@@ -44,11 +44,35 @@ app.use(
   })
 );
 
-initSchema();
-seedDatabase(false);
+let readyPromise = null;
+function ensureReady() {
+  if (!readyPromise) {
+    readyPromise = initSchema()
+      .then(() => seedDatabase(false))
+      .catch((err) => {
+        readyPromise = null;
+        throw err;
+      });
+  }
+  return readyPromise;
+}
+
+app.use('/api', async (req, res, next) => {
+  try {
+    await ensureReady();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', service: 'StockIQ Smart Inventory & Analytics API', timestamp: new Date().toISOString() });
+  res.json({
+    status: 'ok',
+    service: 'StockIQ Smart Inventory & Analytics API',
+    database: dbDialect,
+    timestamp: new Date().toISOString(),
+  });
 });
 
 app.use('/api/auth', authRoutes);
@@ -74,9 +98,16 @@ app.use((err, req, res, next) => {
 });
 
 if (!process.env.VERCEL && process.env.NODE_ENV !== 'test') {
-  app.listen(PORT, () => {
-    console.log(`StockIQ Backend running on http://localhost:${PORT}`);
-  });
+  ensureReady()
+    .then(() => {
+      app.listen(PORT, () => {
+        console.log(`StockIQ Backend running on http://localhost:${PORT} (${dbDialect})`);
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to initialize StockIQ database:', err);
+      process.exit(1);
+    });
 }
 
 module.exports = app;

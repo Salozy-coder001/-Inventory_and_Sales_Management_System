@@ -1,7 +1,7 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { db } = require('../config/db');
+const { queryAll, queryOne, execute } = require('../config/db');
 const { authenticate, requireAdmin, JWT_SECRET } = require('../middleware/auth');
 
 const router = express.Router();
@@ -36,19 +36,18 @@ function sanitizeUser(u) {
   };
 }
 
-function verifyCredentials(email, password) {
+async function verifyCredentials(email, password) {
   if (!email || !password) {
     return { status: 400, error: 'Email and password are required' };
   }
 
-  const user = db
-    .prepare(
-      `SELECT u.*, b.name AS branch_name
-       FROM users u
-       LEFT JOIN branches b ON b.id = u.branch_id
-       WHERE lower(u.email) = lower(?)`
-    )
-    .get(String(email).trim());
+  const user = await queryOne(
+    `SELECT u.*, b.name AS branch_name
+     FROM users u
+     LEFT JOIN branches b ON b.id = u.branch_id
+     WHERE lower(u.email) = lower(?)`,
+    [String(email).trim()]
+  );
 
   if (!user || !bcrypt.compareSync(String(password), user.password_hash)) {
     return { status: 401, error: 'Invalid email or password' };
@@ -61,9 +60,9 @@ function verifyCredentials(email, password) {
   return { user };
 }
 
-router.post('/login', (req, res) => {
+router.post('/login', async (req, res) => {
   const { email, password } = req.body;
-  const result = verifyCredentials(email, password);
+  const result = await verifyCredentials(email, password);
   if (result.error) {
     return res.status(result.status).json({ error: result.error });
   }
@@ -78,9 +77,9 @@ router.post('/login', (req, res) => {
   res.json({ token, user: sanitizeUser(result.user) });
 });
 
-router.post('/admin-login', (req, res) => {
+router.post('/admin-login', async (req, res) => {
   const { email, password } = req.body;
-  const result = verifyCredentials(email, password);
+  const result = await verifyCredentials(email, password);
   if (result.error) {
     return res.status(result.status).json({ error: result.error });
   }
@@ -93,7 +92,7 @@ router.post('/admin-login', (req, res) => {
   res.json({ token, user: sanitizeUser(result.user) });
 });
 
-router.post('/register', (req, res) => {
+router.post('/register', async (req, res) => {
   const { name, email, password, branch_id } = req.body;
   if (!name || !email || !password) {
     return res.status(400).json({ error: 'Name, email, and password are required' });
@@ -102,37 +101,35 @@ router.post('/register', (req, res) => {
     return res.status(400).json({ error: 'Password must be at least 6 characters' });
   }
 
-  const existing = db
-    .prepare('SELECT id FROM users WHERE lower(email) = lower(?)')
-    .get(email.trim());
+  const existing = await queryOne('SELECT id FROM users WHERE lower(email) = lower(?)', [
+    email.trim(),
+  ]);
   if (existing) {
     return res.status(409).json({ error: 'An account with this email already exists' });
   }
 
   const defaultBranch =
     branch_id ||
-    db.prepare('SELECT id FROM branches WHERE is_active = 1 ORDER BY id ASC LIMIT 1').get()?.id ||
+    (await queryOne('SELECT id FROM branches WHERE is_active = 1 ORDER BY id ASC LIMIT 1'))?.id ||
     null;
 
   const hash = bcrypt.hashSync(password, 10);
   const colors = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899'];
   const color = colors[Math.floor(Math.random() * colors.length)];
 
-  const result = db
-    .prepare(
-      `INSERT INTO users (name, email, password_hash, role, branch_id, avatar_color)
-       VALUES (?, ?, ?, 'staff', ?, ?)`
-    )
-    .run(name.trim(), email.trim().toLowerCase(), hash, defaultBranch, color);
+  const result = await execute(
+    `INSERT INTO users (name, email, password_hash, role, branch_id, avatar_color)
+     VALUES (?, ?, ?, 'staff', ?, ?)`,
+    [name.trim(), email.trim().toLowerCase(), hash, defaultBranch, color]
+  );
 
-  const user = db
-    .prepare(
-      `SELECT u.*, b.name AS branch_name
-       FROM users u
-       LEFT JOIN branches b ON b.id = u.branch_id
-       WHERE u.id = ?`
-    )
-    .get(result.lastInsertRowid);
+  const user = await queryOne(
+    `SELECT u.*, b.name AS branch_name
+     FROM users u
+     LEFT JOIN branches b ON b.id = u.branch_id
+     WHERE u.id = ?`,
+    [result.lastInsertRowid]
+  );
 
   const token = signToken(user);
   res.status(201).json({ token, user: sanitizeUser(user) });
@@ -142,53 +139,49 @@ router.get('/me', authenticate, (req, res) => {
   res.json({ user: sanitizeUser(req.user) });
 });
 
-router.get('/users', authenticate, requireAdmin, (req, res) => {
-  const users = db
-    .prepare(
-      `SELECT u.*, b.name AS branch_name
-       FROM users u
-       LEFT JOIN branches b ON b.id = u.branch_id
-       ORDER BY u.created_at DESC`
-    )
-    .all();
+router.get('/users', authenticate, requireAdmin, async (req, res) => {
+  const users = await queryAll(
+    `SELECT u.*, b.name AS branch_name
+     FROM users u
+     LEFT JOIN branches b ON b.id = u.branch_id
+     ORDER BY u.created_at DESC`
+  );
   res.json({ users: users.map(sanitizeUser) });
 });
 
-router.post('/users', authenticate, requireAdmin, (req, res) => {
+router.post('/users', authenticate, requireAdmin, async (req, res) => {
   const { name, email, password, role, branch_id } = req.body;
   if (!name || !email || !password) {
     return res.status(400).json({ error: 'Name, email, and password are required' });
   }
-  const existing = db
-    .prepare('SELECT id FROM users WHERE lower(email) = lower(?)')
-    .get(email.trim());
+  const existing = await queryOne('SELECT id FROM users WHERE lower(email) = lower(?)', [
+    email.trim(),
+  ]);
   if (existing) {
     return res.status(409).json({ error: 'Email already exists' });
   }
   const hash = bcrypt.hashSync(password, 10);
   const validRole = role === 'admin' ? 'admin' : 'staff';
-  const result = db
-    .prepare(
-      `INSERT INTO users (name, email, password_hash, role, branch_id, avatar_color)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    )
-    .run(name.trim(), email.trim().toLowerCase(), hash, validRole, branch_id || null, '#6366f1');
+  const result = await execute(
+    `INSERT INTO users (name, email, password_hash, role, branch_id, avatar_color)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [name.trim(), email.trim().toLowerCase(), hash, validRole, branch_id || null, '#6366f1']
+  );
 
-  const created = db
-    .prepare(
-      `SELECT u.*, b.name AS branch_name
-       FROM users u
-       LEFT JOIN branches b ON b.id = u.branch_id
-       WHERE u.id = ?`
-    )
-    .get(result.lastInsertRowid);
+  const created = await queryOne(
+    `SELECT u.*, b.name AS branch_name
+     FROM users u
+     LEFT JOIN branches b ON b.id = u.branch_id
+     WHERE u.id = ?`,
+    [result.lastInsertRowid]
+  );
   res.status(201).json({ user: sanitizeUser(created) });
 });
 
-router.patch('/users/:id', authenticate, requireAdmin, (req, res) => {
+router.patch('/users/:id', authenticate, requireAdmin, async (req, res) => {
   const userId = Number(req.params.id);
   const { role, branch_id, is_active } = req.body;
-  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+  const target = await queryOne('SELECT * FROM users WHERE id = ?', [userId]);
   if (!target) {
     return res.status(404).json({ error: 'User not found' });
   }
@@ -197,21 +190,20 @@ router.patch('/users/:id', authenticate, requireAdmin, (req, res) => {
   const nextBranch = branch_id !== undefined ? branch_id : target.branch_id;
   const nextActive = is_active !== undefined ? (is_active ? 1 : 0) : target.is_active;
 
-  db.prepare('UPDATE users SET role = ?, branch_id = ?, is_active = ? WHERE id = ?').run(
+  await execute('UPDATE users SET role = ?, branch_id = ?, is_active = ? WHERE id = ?', [
     nextRole,
     nextBranch,
     nextActive,
-    userId
-  );
+    userId,
+  ]);
 
-  const updated = db
-    .prepare(
-      `SELECT u.*, b.name AS branch_name
-       FROM users u
-       LEFT JOIN branches b ON b.id = u.branch_id
-       WHERE u.id = ?`
-    )
-    .get(userId);
+  const updated = await queryOne(
+    `SELECT u.*, b.name AS branch_name
+     FROM users u
+     LEFT JOIN branches b ON b.id = u.branch_id
+     WHERE u.id = ?`,
+    [userId]
+  );
   res.json({ user: sanitizeUser(updated) });
 });
 

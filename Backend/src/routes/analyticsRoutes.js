@@ -9,27 +9,27 @@ const {
 
 const router = express.Router();
 
-router.get('/dashboard', authenticate, (req, res) => {
+router.get('/dashboard', authenticate, async (req, res) => {
   const { branchId = null, period = '30d' } = req.query;
-  const data = getExecutiveDashboardData(branchId || null, period);
+  const data = await getExecutiveDashboardData(branchId || null, period);
   res.json(data);
 });
 
-router.get('/alerts', authenticate, (req, res) => {
+router.get('/alerts', authenticate, async (req, res) => {
   const { branchId = null } = req.query;
-  const alerts = getPredictiveStockAlerts(branchId || null);
+  const alerts = await getPredictiveStockAlerts(branchId || null);
   res.json({ alerts });
 });
 
-router.get('/forecast', authenticate, (req, res) => {
+router.get('/forecast', authenticate, async (req, res) => {
   const { branchId = null } = req.query;
-  const forecast = getSalesForecast(branchId || null);
+  const forecast = await getSalesForecast(branchId || null);
   res.json({ forecast });
 });
 
-router.get('/insights', authenticate, (req, res) => {
+router.get('/insights', authenticate, async (req, res) => {
   const { branchId = null } = req.query;
-  const insights = getSmartInsights(branchId || null);
+  const insights = await getSmartInsights(branchId || null);
   res.json({ insights });
 });
 

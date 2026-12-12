@@ -1,5 +1,5 @@
 const bcrypt = require('bcryptjs');
-const { db, runInTransaction } = require('./config/db');
+const { isMySql, queryOne, execute, runInTransaction, initSchema } = require('./config/db');
 const { syncAutomatedNotifications } = require('./services/notificationService');
 
 function formatSqlDatetime(date) {
@@ -12,155 +12,178 @@ function formatSqlDatetime(date) {
   return `${y}-${m}-${d} ${hh}:${mm}:${ss}`;
 }
 
-function ensureOwnerAdminUser() {
+async function ensureOwnerAdminUser() {
   const ownerEmail = String(process.env.ADMIN_OWNER_EMAIL || '').trim().toLowerCase();
   const ownerPassword = String(process.env.ADMIN_OWNER_PASSWORD || '').trim();
   if (!ownerEmail || !ownerPassword) return;
 
-  const firstBranch = db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1').get();
-  const existing = db
-    .prepare('SELECT id FROM users WHERE lower(email) = lower(?)')
-    .get(ownerEmail);
+  const firstBranch = await queryOne('SELECT id FROM branches ORDER BY id ASC LIMIT 1');
+  const existing = await queryOne('SELECT id FROM users WHERE lower(email) = lower(?)', [
+    ownerEmail,
+  ]);
   const hash = bcrypt.hashSync(ownerPassword, 10);
 
   if (existing) {
-    db.prepare(
-      `UPDATE users SET password_hash = ?, role = 'admin', is_active = 1 WHERE id = ?`
-    ).run(hash, existing.id);
+    await execute("UPDATE users SET password_hash = ?, role = 'admin', is_active = 1 WHERE id = ?", [
+      hash,
+      existing.id,
+    ]);
   } else {
-    db.prepare(
+    await execute(
       `INSERT INTO users (name, email, password_hash, role, branch_id, avatar_color)
-       VALUES (?, ?, ?, 'admin', ?, '#6366f1')`
-    ).run('Platform Administrator', ownerEmail, hash, firstBranch ? firstBranch.id : null);
+       VALUES (?, ?, ?, 'admin', ?, '#6366f1')`,
+      ['Platform Administrator', ownerEmail, hash, firstBranch ? firstBranch.id : null]
+    );
   }
 }
 
-function seedDatabase(force = false) {
-  const existingBranches = db.prepare('SELECT COUNT(*) AS cnt FROM branches').get().cnt;
+async function seedDatabase(force = false) {
+  const countRow = await queryOne('SELECT COUNT(*) AS cnt FROM branches');
+  const existingBranches = Number(countRow?.cnt || 0);
   if (existingBranches > 0 && !force) {
-    ensureOwnerAdminUser();
+    await ensureOwnerAdminUser();
     return false;
   }
 
-  runInTransaction(() => {
+  await runInTransaction(async (tx) => {
     if (force) {
-      db.exec(`
-        DELETE FROM notifications;
-        DELETE FROM stock_movements;
-        DELETE FROM sale_items;
-        DELETE FROM sales;
-        DELETE FROM branch_inventory;
-        DELETE FROM products;
-        DELETE FROM categories;
-        DELETE FROM users;
-        DELETE FROM branches;
-        DELETE FROM sqlite_sequence;
-      `);
+      await tx.execute('DELETE FROM notifications');
+      await tx.execute('DELETE FROM stock_movements');
+      await tx.execute('DELETE FROM sale_items');
+      await tx.execute('DELETE FROM sales');
+      await tx.execute('DELETE FROM branch_inventory');
+      await tx.execute('DELETE FROM products');
+      await tx.execute('DELETE FROM categories');
+      await tx.execute('DELETE FROM users');
+      await tx.execute('DELETE FROM branches');
+      if (!isMySql) {
+        await tx.execute('DELETE FROM sqlite_sequence');
+      }
     }
 
     // 1. Branches
-    const insertBranch = db.prepare(
-      `INSERT INTO branches (code, name, city, address, phone, manager_name)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    );
-    const b1 = insertBranch.run(
-      'STR-LAG',
-      'Store A - Lagos',
-      'Lagos',
-      '24 Adeola Odeku St, Victoria Island, Lagos',
-      '+234 803 412 8801',
-      'Chidi Okonkwo'
+    const insertBranchSql = `INSERT INTO branches (code, name, city, address, phone, manager_name)
+       VALUES (?, ?, ?, ?, ?, ?)`;
+    const b1 = (
+      await tx.execute(insertBranchSql, [
+        'STR-LAG',
+        'Store A - Lagos',
+        'Lagos',
+        '24 Adeola Odeku St, Victoria Island, Lagos',
+        '+234 803 412 8801',
+        'Chidi Okonkwo',
+      ])
     ).lastInsertRowid;
-    const b2 = insertBranch.run(
-      'STR-ENU',
-      'Store B - Enugu',
-      'Enugu',
-      '12 Rangers Avenue, Independence Layout, Enugu',
-      '+234 806 219 4410',
-      'Adaeze Nwosu'
+    const b2 = (
+      await tx.execute(insertBranchSql, [
+        'STR-ENU',
+        'Store B - Enugu',
+        'Enugu',
+        '12 Rangers Avenue, Independence Layout, Enugu',
+        '+234 806 219 4410',
+        'Adaeze Nwosu',
+      ])
     ).lastInsertRowid;
-    const b3 = insertBranch.run(
-      'STR-ABJ',
-      'Store C - Abuja',
-      'Abuja',
-      '88 Aminu Kano Crescent, Wuse II, Abuja',
-      '+234 809 773 1920',
-      'Ibrahim Musa'
+    const b3 = (
+      await tx.execute(insertBranchSql, [
+        'STR-ABJ',
+        'Store C - Abuja',
+        'Abuja',
+        '88 Aminu Kano Crescent, Wuse II, Abuja',
+        '+234 809 773 1920',
+        'Ibrahim Musa',
+      ])
     ).lastInsertRowid;
 
     // 2. Users
     const adminHash = bcrypt.hashSync('admin123', 10);
     const staffHash = bcrypt.hashSync('staff123', 10);
-    const insertUser = db.prepare(
-      `INSERT INTO users (name, email, password_hash, role, branch_id, avatar_color)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    );
-    const adminId = insertUser.run(
-      'Tunde Adeyemi',
-      'admin@stockiq.ng',
-      adminHash,
-      'admin',
-      b1,
-      '#6366f1'
+    const insertUserSql = `INSERT INTO users (name, email, password_hash, role, branch_id, avatar_color)
+       VALUES (?, ?, ?, ?, ?, ?)`;
+    const adminId = (
+      await tx.execute(insertUserSql, [
+        'Tunde Adeyemi',
+        'admin@stockiq.ng',
+        adminHash,
+        'admin',
+        b1,
+        '#6366f1',
+      ])
     ).lastInsertRowid;
-    const staffLagosId = insertUser.run(
-      'Ngozi Eze',
-      'staff@stockiq.ng',
-      staffHash,
-      'staff',
-      b1,
-      '#0ea5e9'
+    const staffLagosId = (
+      await tx.execute(insertUserSql, [
+        'Ngozi Eze',
+        'staff@stockiq.ng',
+        staffHash,
+        'staff',
+        b1,
+        '#0ea5e9',
+      ])
     ).lastInsertRowid;
-    const staffEnuguId = insertUser.run(
-      'Kelechi Okafor',
-      'enugu@stockiq.ng',
-      staffHash,
-      'staff',
-      b2,
-      '#10b981'
+    const staffEnuguId = (
+      await tx.execute(insertUserSql, [
+        'Kelechi Okafor',
+        'enugu@stockiq.ng',
+        staffHash,
+        'staff',
+        b2,
+        '#10b981',
+      ])
     ).lastInsertRowid;
-    const staffAbujaId = insertUser.run(
-      'Amina Bello',
-      'abuja@stockiq.ng',
-      staffHash,
-      'staff',
-      b3,
-      '#f59e0b'
+    const staffAbujaId = (
+      await tx.execute(insertUserSql, [
+        'Amina Bello',
+        'abuja@stockiq.ng',
+        staffHash,
+        'staff',
+        b3,
+        '#f59e0b',
+      ])
     ).lastInsertRowid;
 
     // 3. Categories
-    const insertCat = db.prepare(
-      `INSERT INTO categories (name, description, color) VALUES (?, ?, ?)`
-    );
-    const catLaptops = insertCat.run(
-      'Laptops & PCs',
-      'Business notebooks, ultrabooks, and desktop workstations',
-      '#6366f1'
+    const insertCatSql = `INSERT INTO categories (name, description, color) VALUES (?, ?, ?)`;
+    const catLaptops = (
+      await tx.execute(insertCatSql, [
+        'Laptops & PCs',
+        'Business notebooks, ultrabooks, and desktop workstations',
+        '#6366f1',
+      ])
     ).lastInsertRowid;
-    const catAccessories = insertCat.run(
-      'Accessories & Peripherals',
-      'Keyboards, mice, docking hubs, and monitors',
-      '#0ea5e9'
+    const catAccessories = (
+      await tx.execute(insertCatSql, [
+        'Accessories & Peripherals',
+        'Keyboards, mice, docking hubs, and monitors',
+        '#0ea5e9',
+      ])
     ).lastInsertRowid;
-    const catNetworking = insertCat.run(
-      'Networking',
-      'Enterprise routers, switches, and structured cabling',
-      '#10b981'
+    const catNetworking = (
+      await tx.execute(insertCatSql, [
+        'Networking',
+        'Enterprise routers, switches, and structured cabling',
+        '#10b981',
+      ])
     ).lastInsertRowid;
-    const catPhones = insertCat.run(
-      'Smartphones & Tablets',
-      'Flagship smartphones and enterprise tablets',
-      '#ec4899'
+    const catPhones = (
+      await tx.execute(insertCatSql, [
+        'Smartphones & Tablets',
+        'Flagship smartphones and enterprise tablets',
+        '#ec4899',
+      ])
     ).lastInsertRowid;
-    const catPrinters = insertCat.run(
-      'Printers & Office',
-      'InkTank printers, laser toners, and office supplies',
-      '#f59e0b'
+    const catPrinters = (
+      await tx.execute(insertCatSql, [
+        'Printers & Office',
+        'InkTank printers, laser toners, and office supplies',
+        '#f59e0b',
+      ])
     ).lastInsertRowid;
-    const catPower = insertCat.run(
-      'Power & Storage',
-      'UPS backups, NVMe SSDs, and external storage',
-      '#8b5cf6'
+    const catPower = (
+      await tx.execute(insertCatSql, [
+        'Power & Storage',
+        'UPS backups, NVMe SSDs, and external storage',
+        '#8b5cf6',
+      ])
     ).lastInsertRowid;
 
     // 4. Products (Nigerian Naira realistic pricing)
@@ -349,50 +372,44 @@ function seedDatabase(force = false) {
       },
     ];
 
-    const insertProd = db.prepare(
-      `INSERT INTO products
+    const insertProdSql = `INSERT INTO products
        (product_code, barcode, name, category_id, cost_price, selling_price, reorder_level, unit, supplier, description)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    const insertInv = db.prepare(
-      `INSERT INTO branch_inventory (branch_id, product_id, quantity) VALUES (?, ?, ?)`
-    );
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+    const insertInvSql = `INSERT INTO branch_inventory (branch_id, product_id, quantity) VALUES (?, ?, ?)`;
 
     const productMap = {};
     const branchesList = [b1, b2, b3];
 
     for (const p of productDefs) {
-      const pid = insertProd.run(
-        p.code,
-        p.barcode,
-        p.name,
-        p.cat,
-        p.cost,
-        p.price,
-        p.reorder,
-        p.unit,
-        p.supplier,
-        p.desc
+      const pid = (
+        await tx.execute(insertProdSql, [
+          p.code,
+          p.barcode,
+          p.name,
+          p.cat,
+          p.cost,
+          p.price,
+          p.reorder,
+          p.unit,
+          p.supplier,
+          p.desc,
+        ])
       ).lastInsertRowid;
 
       productMap[p.code] = { ...p, id: pid };
-      branchesList.forEach((bid, idx) => {
-        insertInv.run(bid, pid, p.stocks[idx]);
-      });
+      for (let idx = 0; idx < branchesList.length; idx += 1) {
+        await tx.execute(insertInvSql, [branchesList[idx], pid, p.stocks[idx]]);
+      }
     }
 
     // 5. Generate realistic historical sales over past 175 days up to today
-    const insertSale = db.prepare(
-      `INSERT INTO sales
+    const insertSaleSql = `INSERT INTO sales
        (receipt_number, branch_id, cashier_id, customer_name, customer_phone, payment_method,
         subtotal, discount, tax, total_revenue, total_cost, total_profit, profit_margin, notes, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    const insertSaleItem = db.prepare(
-      `INSERT INTO sale_items
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+    const insertSaleItemSql = `INSERT INTO sale_items
        (sale_id, product_id, product_code, product_name, quantity, unit_price, unit_cost, line_revenue, line_cost, line_profit)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
     const customers = [
       'Dangote Logistics Ltd',
@@ -418,7 +435,7 @@ function seedDatabase(force = false) {
     let receiptNum = 1001;
     const now = new Date();
 
-    function recordHistoricalSale(daysAgo, hour, branchId, itemsSpec, customerIdx, payIdx) {
+    async function recordHistoricalSale(daysAgo, hour, branchId, itemsSpec, customerIdx, payIdx) {
       const dt = new Date(now);
       dt.setDate(dt.getDate() - daysAgo);
       dt.setHours(hour, (receiptNum * 7) % 59, (receiptNum * 13) % 59, 0);
@@ -446,26 +463,28 @@ function seedDatabase(force = false) {
       const profit = subtotal - totalCost;
       const margin = subtotal > 0 ? Number(((profit / subtotal) * 100).toFixed(1)) : 0;
 
-      const saleId = insertSale.run(
-        receiptNum,
-        branchId,
-        cashiersByBranch[branchId] || adminId,
-        customers[customerIdx % customers.length],
-        `+234 80${(receiptNum % 9) + 1} ${String(100 + (receiptNum % 899))} ${String(1000 + (receiptNum % 8999))}`,
-        payments[payIdx % payments.length],
-        subtotal,
-        0,
-        0,
-        subtotal,
-        totalCost,
-        profit,
-        margin,
-        '',
-        createdAt
+      const saleId = (
+        await tx.execute(insertSaleSql, [
+          receiptNum,
+          branchId,
+          cashiersByBranch[branchId] || adminId,
+          customers[customerIdx % customers.length],
+          `+234 80${(receiptNum % 9) + 1} ${String(100 + (receiptNum % 899))} ${String(1000 + (receiptNum % 8999))}`,
+          payments[payIdx % payments.length],
+          subtotal,
+          0,
+          0,
+          subtotal,
+          totalCost,
+          profit,
+          margin,
+          '',
+          createdAt,
+        ])
       ).lastInsertRowid;
 
       for (const l of lines) {
-        insertSaleItem.run(
+        await tx.execute(insertSaleItemSql, [
           saleId,
           l.prod.id,
           l.prod.code,
@@ -475,8 +494,8 @@ function seedDatabase(force = false) {
           l.prod.cost,
           l.rev,
           l.cost,
-          l.profit
-        );
+          l.profit,
+        ]);
       }
 
       receiptNum += 1;
@@ -493,11 +512,11 @@ function seedDatabase(force = false) {
       if (day % 5 === 0) combo.push({ code: 'PRT001', qty: 1 });
       if (day % 7 === 0) combo.push({ code: 'MON001', qty: 1 });
       if (combo.length === 0) combo.push({ code: 'ACC001', qty: 3 }, { code: 'STR001', qty: 1 });
-      recordHistoricalSale(day, 10 + (day % 7), branchOrder, combo, day, day + 1);
+      await recordHistoricalSale(day, 10 + (day % 7), branchOrder, combo, day, day + 1);
 
       // Extra growing volume in months -2 and -1
       if (day < 95) {
-        recordHistoricalSale(
+        await recordHistoricalSale(
           day,
           15,
           b1,
@@ -510,7 +529,7 @@ function seedDatabase(force = false) {
         );
       }
       if (day < 65) {
-        recordHistoricalSale(
+        await recordHistoricalSale(
           day,
           12,
           b3,
@@ -534,11 +553,11 @@ function seedDatabase(force = false) {
       if (day % 2 === 0) lagosItems.push({ code: 'ACC001', qty: 2 });
       if (day % 3 === 0) lagosItems.push({ code: 'STR001', qty: 1 });
       if (day % 7 === 0) lagosItems.push({ code: 'PHN001', qty: 1 });
-      recordHistoricalSale(day, 11 + (day % 5), b1, lagosItems, day, day);
+      await recordHistoricalSale(day, 11 + (day % 5), b1, lagosItems, day, day);
 
       // Enugu sales
       if (day % 2 === 1) {
-        recordHistoricalSale(
+        await recordHistoricalSale(
           day,
           14,
           b2,
@@ -554,7 +573,7 @@ function seedDatabase(force = false) {
 
       // Abuja sales
       if (day % 2 === 0) {
-        recordHistoricalSale(
+        await recordHistoricalSale(
           day,
           16,
           b3,
@@ -570,7 +589,7 @@ function seedDatabase(force = false) {
 
       // Extra high-value B2B orders in last 14 days
       if (day <= 14 && day % 3 === 0) {
-        recordHistoricalSale(
+        await recordHistoricalSale(
           day,
           13,
           b1,
@@ -586,18 +605,18 @@ function seedDatabase(force = false) {
     }
 
     // Today's sales (day 0)
-    recordHistoricalSale(
+    await recordHistoricalSale(
       0,
       9,
       b1,
       [
         { code: 'LAP001', qty: 1 },
-        { code: 'USB-C' ? 'ACC001' : 'ACC001', qty: 2 },
+        { code: 'ACC001', qty: 2 },
       ],
       1,
       0
     );
-    recordHistoricalSale(
+    await recordHistoricalSale(
       0,
       11,
       b3,
@@ -610,30 +629,46 @@ function seedDatabase(force = false) {
     );
 
     // Seed initial stock movement entries for audit history
-    const insertMove = db.prepare(
-      `INSERT INTO stock_movements (branch_id, product_id, user_id, type, quantity_change, previous_qty, new_qty, reference, note, created_at)
-       VALUES (?, ?, ?, 'restock', ?, 0, ?, ?, 'Initial warehouse stock allocation', ?)`
-    );
+    const insertMoveSql = `INSERT INTO stock_movements (branch_id, product_id, user_id, type, quantity_change, previous_qty, new_qty, reference, note, created_at)
+       VALUES (?, ?, ?, 'restock', ?, 0, ?, ?, 'Initial warehouse stock allocation', ?)`;
     const initTime = formatSqlDatetime(new Date(now.getTime() - 10 * 24 * 60 * 60 * 1000));
     for (const p of productDefs) {
       const prod = productMap[p.code];
-      branchesList.forEach((bid, idx) => {
+      for (let idx = 0; idx < branchesList.length; idx += 1) {
         if (p.stocks[idx] > 0) {
-          insertMove.run(bid, prod.id, adminId, p.stocks[idx], p.stocks[idx], `INIT-${p.code}`, initTime);
+          await tx.execute(insertMoveSql, [
+            branchesList[idx],
+            prod.id,
+            adminId,
+            p.stocks[idx],
+            p.stocks[idx],
+            `INIT-${p.code}`,
+            initTime,
+          ]);
         }
-      });
+      }
     }
   });
 
-  ensureOwnerAdminUser();
-  syncAutomatedNotifications();
+  await ensureOwnerAdminUser();
+  await syncAutomatedNotifications();
   return true;
 }
 
 if (require.main === module) {
   const force = process.argv.includes('--force');
-  const ran = seedDatabase(force);
-  console.log(ran ? 'Database seeded successfully.' : 'Database already contains data. Pass --force to reset.');
+  initSchema()
+    .then(() => seedDatabase(force))
+    .then((ran) => {
+      console.log(
+        ran ? 'Database seeded successfully.' : 'Database already contains data. Pass --force to reset.'
+      );
+      process.exit(0);
+    })
+    .catch((err) => {
+      console.error('Seed error:', err);
+      process.exit(1);
+    });
 }
 
 module.exports = { seedDatabase };

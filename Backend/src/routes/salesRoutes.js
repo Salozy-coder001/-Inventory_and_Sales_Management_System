@@ -1,18 +1,18 @@
 const express = require('express');
-const { db, runInTransaction } = require('../config/db');
+const { queryAll, queryOne, execute, runInTransaction } = require('../config/db');
 const { authenticate } = require('../middleware/auth');
 const { syncAutomatedNotifications } = require('../services/notificationService');
 
 const router = express.Router();
 
-router.get('/staff-list', authenticate, (req, res) => {
-  const staff = db
-    .prepare('SELECT id, name, role FROM users WHERE is_active = 1 ORDER BY name ASC')
-    .all();
+router.get('/staff-list', authenticate, async (req, res) => {
+  const staff = await queryAll(
+    'SELECT id, name, role FROM users WHERE is_active = 1 ORDER BY name ASC'
+  );
   res.json({ staff });
 });
 
-router.get('/', authenticate, (req, res) => {
+router.get('/', authenticate, async (req, res) => {
   const { branchId, staffId, productId, categoryId, dateFrom, dateTo, search, limit = 100 } = req.query;
   const conditions = ['1=1'];
   const params = [];
@@ -55,63 +55,60 @@ router.get('/', authenticate, (req, res) => {
   const where = conditions.join(' AND ');
   params.push(safeLimit);
 
-  const sales = db
-    .prepare(
-      `SELECT
-        s.*,
-        b.name AS branch_name,
-        b.city AS branch_city,
-        u.name AS cashier_name,
-        (SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id) AS item_count,
-        (SELECT COALESCE(SUM(si.quantity), 0) FROM sale_items si WHERE si.sale_id = s.id) AS total_units
-       FROM sales s
-       JOIN branches b ON b.id = s.branch_id
-       LEFT JOIN users u ON u.id = s.cashier_id
-       WHERE ${where}
-       ORDER BY s.created_at DESC, s.id DESC
-       LIMIT ?`
-    )
-    .all(...params);
+  const sales = await queryAll(
+    `SELECT
+      s.*,
+      b.name AS branch_name,
+      b.city AS branch_city,
+      u.name AS cashier_name,
+      (SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id) AS item_count,
+      (SELECT COALESCE(SUM(si.quantity), 0) FROM sale_items si WHERE si.sale_id = s.id) AS total_units
+     FROM sales s
+     JOIN branches b ON b.id = s.branch_id
+     LEFT JOIN users u ON u.id = s.cashier_id
+     WHERE ${where}
+     ORDER BY s.created_at DESC, s.id DESC
+     LIMIT ?`,
+    params
+  );
 
   res.json({ sales });
 });
 
-router.get('/:id', authenticate, (req, res) => {
+router.get('/:id', authenticate, async (req, res) => {
   const id = Number(req.params.id);
-  const sale = db
-    .prepare(
-      `SELECT
-        s.*,
-        b.name AS branch_name,
-        b.code AS branch_code,
-        b.city AS branch_city,
-        b.address AS branch_address,
-        b.phone AS branch_phone,
-        u.name AS cashier_name
-       FROM sales s
-       JOIN branches b ON b.id = s.branch_id
-       LEFT JOIN users u ON u.id = s.cashier_id
-       WHERE s.id = ? OR s.receipt_number = ?`
-    )
-    .get(id, id);
+  const sale = await queryOne(
+    `SELECT
+      s.*,
+      b.name AS branch_name,
+      b.code AS branch_code,
+      b.city AS branch_city,
+      b.address AS branch_address,
+      b.phone AS branch_phone,
+      u.name AS cashier_name
+     FROM sales s
+     JOIN branches b ON b.id = s.branch_id
+     LEFT JOIN users u ON u.id = s.cashier_id
+     WHERE s.id = ? OR s.receipt_number = ?`,
+    [id, id]
+  );
 
   if (!sale) {
     return res.status(404).json({ error: 'Receipt / Sale not found' });
   }
 
-  const items = db
-    .prepare(
-      `SELECT si.*, p.barcode
-       FROM sale_items si
-       LEFT JOIN products p ON p.id = si.product_id
-       WHERE si.sale_id = ?`
-    )
-    .all(sale.id);
+  const items = await queryAll(
+    `SELECT si.*, p.barcode
+     FROM sale_items si
+     LEFT JOIN products p ON p.id = si.product_id
+     WHERE si.sale_id = ?`,
+    [sale.id]
+  );
 
   res.json({ sale: { ...sale, items } });
 });
 
-router.post('/', authenticate, (req, res) => {
+router.post('/', authenticate, async (req, res) => {
   const {
     branch_id,
     items,
@@ -127,14 +124,16 @@ router.post('/', authenticate, (req, res) => {
     return res.status(400).json({ error: 'Branch and at least one sale item are required' });
   }
 
-  const branch = db.prepare('SELECT * FROM branches WHERE id = ? AND is_active = 1').get(Number(branch_id));
+  const branch = await queryOne('SELECT * FROM branches WHERE id = ? AND is_active = 1', [
+    Number(branch_id),
+  ]);
   if (!branch) {
     return res.status(404).json({ error: 'Active branch not found' });
   }
 
   let createdSaleId;
   try {
-    createdSaleId = runInTransaction(() => {
+    createdSaleId = await runInTransaction(async (tx) => {
       let subtotal = 0;
       let totalCost = 0;
       const preparedItems = [];
@@ -146,16 +145,17 @@ router.post('/', authenticate, (req, res) => {
           throw new Error('INVALID_ITEM');
         }
 
-        const product = db
-          .prepare('SELECT * FROM products WHERE id = ? AND is_active = 1')
-          .get(productId);
+        const product = await tx.queryOne('SELECT * FROM products WHERE id = ? AND is_active = 1', [
+          productId,
+        ]);
         if (!product) {
           throw new Error(`PRODUCT_NOT_FOUND:${productId}`);
         }
 
-        const inv = db
-          .prepare('SELECT quantity FROM branch_inventory WHERE branch_id = ? AND product_id = ?')
-          .get(branch.id, product.id);
+        const inv = await tx.queryOne(
+          'SELECT quantity FROM branch_inventory WHERE branch_id = ? AND product_id = ?',
+          [branch.id, product.id]
+        );
         const avail = inv ? inv.quantity : 0;
 
         if (avail < qty) {
@@ -192,24 +192,21 @@ router.post('/', authenticate, (req, res) => {
       const taxableBase = Math.max(0, subtotal - discountAmount);
       const taxAmount = Math.round(taxableBase * (Math.max(0, safeTaxRate) / 100));
       const totalRevenue = Math.round(taxableBase + taxAmount);
-      // Profit is net revenue (ex-tax) minus cost
       const totalProfit = Math.round(taxableBase - totalCost);
       const profitMargin =
         taxableBase > 0 ? Number(((totalProfit / taxableBase) * 100).toFixed(1)) : 0;
 
-      const maxReceipt = db
-        .prepare('SELECT COALESCE(MAX(receipt_number), 1000) AS max_num FROM sales')
-        .get();
+      const maxReceipt = await tx.queryOne(
+        'SELECT COALESCE(MAX(receipt_number), 1000) AS max_num FROM sales'
+      );
       const nextReceiptNumber = (maxReceipt?.max_num || 1000) + 1;
 
-      const saleInsert = db
-        .prepare(
-          `INSERT INTO sales
-           (receipt_number, branch_id, cashier_id, customer_name, customer_phone, payment_method,
-            subtotal, discount, tax, total_revenue, total_cost, total_profit, profit_margin, notes)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .run(
+      const saleInsert = await tx.execute(
+        `INSERT INTO sales
+         (receipt_number, branch_id, cashier_id, customer_name, customer_phone, payment_method,
+          subtotal, discount, tax, total_revenue, total_cost, total_profit, profit_margin, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
           nextReceiptNumber,
           branch.id,
           req.user.id,
@@ -223,50 +220,50 @@ router.post('/', authenticate, (req, res) => {
           totalCost,
           totalProfit,
           profitMargin,
-          String(notes ?? '').trim()
-        );
+          String(notes ?? '').trim(),
+        ]
+      );
 
       const saleId = saleInsert.lastInsertRowid;
 
-      const itemStmt = db.prepare(
-        `INSERT INTO sale_items
-         (sale_id, product_id, product_code, product_name, quantity, unit_price, unit_cost, line_revenue, line_cost, line_profit)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      );
-      const updateInvStmt = db.prepare(
-        'UPDATE branch_inventory SET quantity = ? WHERE branch_id = ? AND product_id = ?'
-      );
-      const moveStmt = db.prepare(
-        `INSERT INTO stock_movements
-         (branch_id, product_id, user_id, type, quantity_change, previous_qty, new_qty, reference, note)
-         VALUES (?, ?, ?, 'sale', ?, ?, ?, ?, ?)`
-      );
-
       for (const item of preparedItems) {
-        itemStmt.run(
-          saleId,
-          item.product.id,
-          item.product.product_code,
-          item.product.name,
-          item.quantity,
-          item.unitPrice,
-          item.unitCost,
-          item.lineRevenue,
-          item.lineCost,
-          item.lineProfit
+        await tx.execute(
+          `INSERT INTO sale_items
+           (sale_id, product_id, product_code, product_name, quantity, unit_price, unit_cost, line_revenue, line_cost, line_profit)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            saleId,
+            item.product.id,
+            item.product.product_code,
+            item.product.name,
+            item.quantity,
+            item.unitPrice,
+            item.unitCost,
+            item.lineRevenue,
+            item.lineCost,
+            item.lineProfit,
+          ]
         );
 
         const newQty = item.avail - item.quantity;
-        updateInvStmt.run(newQty, branch.id, item.product.id);
-        moveStmt.run(
-          branch.id,
-          item.product.id,
-          req.user.id,
-          -item.quantity,
-          item.avail,
-          newQty,
-          `RCP-${nextReceiptNumber}`,
-          `Sale Receipt #${nextReceiptNumber}`
+        await tx.execute(
+          'UPDATE branch_inventory SET quantity = ? WHERE branch_id = ? AND product_id = ?',
+          [newQty, branch.id, item.product.id]
+        );
+        await tx.execute(
+          `INSERT INTO stock_movements
+           (branch_id, product_id, user_id, type, quantity_change, previous_qty, new_qty, reference, note)
+           VALUES (?, ?, ?, 'sale', ?, ?, ?, ?, ?)`,
+          [
+            branch.id,
+            item.product.id,
+            req.user.id,
+            -item.quantity,
+            item.avail,
+            newQty,
+            `RCP-${nextReceiptNumber}`,
+            `Sale Receipt #${nextReceiptNumber}`,
+          ]
         );
       }
 
@@ -288,43 +285,42 @@ router.post('/', authenticate, (req, res) => {
     throw err;
   }
 
-  syncAutomatedNotifications();
+  await syncAutomatedNotifications();
 
-  const sale = db
-    .prepare(
-      `SELECT
-        s.*,
-        b.name AS branch_name,
-        b.code AS branch_code,
-        b.city AS branch_city,
-        b.address AS branch_address,
-        b.phone AS branch_phone,
-        u.name AS cashier_name
-       FROM sales s
-       JOIN branches b ON b.id = s.branch_id
-       LEFT JOIN users u ON u.id = s.cashier_id
-       WHERE s.id = ?`
-    )
-    .get(createdSaleId);
-
-  db.prepare(
-    `INSERT INTO notifications (type, severity, title, message, branch_id)
-     VALUES ('new_sale', 'info', 'New Sale Recorded', ?, ?)`
-  ).run(
-    `Receipt #${sale.receipt_number} recorded at ${sale.branch_name} for ₦${Math.round(
-      sale.total_revenue
-    ).toLocaleString()} by ${sale.cashier_name || 'Staff'}.`,
-    sale.branch_id
+  const sale = await queryOne(
+    `SELECT
+      s.*,
+      b.name AS branch_name,
+      b.code AS branch_code,
+      b.city AS branch_city,
+      b.address AS branch_address,
+      b.phone AS branch_phone,
+      u.name AS cashier_name
+     FROM sales s
+     JOIN branches b ON b.id = s.branch_id
+     LEFT JOIN users u ON u.id = s.cashier_id
+     WHERE s.id = ?`,
+    [createdSaleId]
   );
 
-  const saleItems = db
-    .prepare(
-      `SELECT si.*, p.barcode
-       FROM sale_items si
-       LEFT JOIN products p ON p.id = si.product_id
-       WHERE si.sale_id = ?`
-    )
-    .all(createdSaleId);
+  await execute(
+    `INSERT INTO notifications (type, severity, title, message, branch_id)
+     VALUES ('new_sale', 'info', 'New Sale Recorded', ?, ?)`,
+    [
+      `Receipt #${sale.receipt_number} recorded at ${sale.branch_name} for ₦${Math.round(
+        sale.total_revenue
+      ).toLocaleString()} by ${sale.cashier_name || 'Staff'}.`,
+      sale.branch_id,
+    ]
+  );
+
+  const saleItems = await queryAll(
+    `SELECT si.*, p.barcode
+     FROM sale_items si
+     LEFT JOIN products p ON p.id = si.product_id
+     WHERE si.sale_id = ?`,
+    [createdSaleId]
+  );
 
   res.status(201).json({
     message: `Sale Completed — Receipt #${sale.receipt_number}`,

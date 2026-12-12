@@ -1,4 +1,5 @@
 -- StockIQ Relational MySQL 8+ Database Schema (9 Core Tables)
+-- Matches Backend/src/config/db.js & Backend/src/seed.js verbatim.
 -- Run in MySQL client: SOURCE Backend/docs/schema.mysql.sql;
 
 CREATE DATABASE IF NOT EXISTS stockiq CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -49,7 +50,7 @@ CREATE TABLE IF NOT EXISTS products (
   unit VARCHAR(40) DEFAULT 'pcs',
   supplier VARCHAR(150) DEFAULT '',
   description TEXT,
-  image_url VARCHAR(500) DEFAULT '',
+  image_url MEDIUMTEXT,
   is_active TINYINT(1) NOT NULL DEFAULT 1,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -92,10 +93,13 @@ CREATE TABLE IF NOT EXISTS sale_items (
   id INT AUTO_INCREMENT PRIMARY KEY,
   sale_id INT NOT NULL,
   product_id INT NOT NULL,
+  product_code VARCHAR(60) NOT NULL,
+  product_name VARCHAR(191) NOT NULL,
   quantity INT NOT NULL,
   unit_price DECIMAL(12,2) NOT NULL,
   unit_cost DECIMAL(12,2) NOT NULL,
-  line_total DECIMAL(12,2) NOT NULL,
+  line_revenue DECIMAL(12,2) NOT NULL,
+  line_cost DECIMAL(12,2) NOT NULL,
   line_profit DECIMAL(12,2) NOT NULL,
   CONSTRAINT fk_si_sale FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE,
   CONSTRAINT fk_si_product FOREIGN KEY (product_id) REFERENCES products(id)
@@ -103,25 +107,25 @@ CREATE TABLE IF NOT EXISTS sale_items (
 
 CREATE TABLE IF NOT EXISTS stock_movements (
   id INT AUTO_INCREMENT PRIMARY KEY,
-  product_id INT NOT NULL,
   branch_id INT NOT NULL,
+  product_id INT NOT NULL,
   user_id INT NULL,
-  movement_type ENUM('ADD', 'SALE', 'RESTOCK', 'ADJUSTMENT', 'TRANSFER_IN', 'TRANSFER_OUT') NOT NULL,
+  type ENUM('sale', 'restock', 'adjustment', 'transfer_in', 'transfer_out') NOT NULL,
   quantity_change INT NOT NULL,
-  stock_before INT NOT NULL,
-  stock_after INT NOT NULL,
-  reference_id VARCHAR(120) DEFAULT '',
-  notes TEXT,
+  previous_qty INT NOT NULL,
+  new_qty INT NOT NULL,
+  reference VARCHAR(120) DEFAULT '',
+  note TEXT,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT fk_sm_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
   CONSTRAINT fk_sm_branch FOREIGN KEY (branch_id) REFERENCES branches(id) ON DELETE CASCADE,
+  CONSTRAINT fk_sm_product FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
   CONSTRAINT fk_sm_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS notifications (
   id INT AUTO_INCREMENT PRIMARY KEY,
-  type VARCHAR(60) NOT NULL,
-  severity ENUM('info', 'warning', 'critical') NOT NULL DEFAULT 'info',
+  type ENUM('low_stock', 'out_of_stock', 'best_seller', 'new_sale', 'restock_recommended', 'system') NOT NULL,
+  severity ENUM('warning', 'critical', 'info', 'success') NOT NULL DEFAULT 'info',
   title VARCHAR(191) NOT NULL,
   message TEXT NOT NULL,
   branch_id INT NULL,
@@ -138,11 +142,12 @@ CREATE TABLE IF NOT EXISTS notifications (
 -- FROM branch_inventory bi
 -- JOIN branches b ON b.id = bi.branch_id
 -- JOIN products p ON p.id = bi.product_id
--- WHERE bi.quantity <= p.reorder_level
+-- WHERE p.is_active = 1 AND bi.quantity <= p.reorder_level
 -- ORDER BY bi.quantity ASC;
 --
--- 2) Revenue and profit by branch:
--- SELECT b.name AS branch, COUNT(s.id) AS sales_count, SUM(s.total_revenue) AS revenue, SUM(s.total_profit) AS profit
+-- 2) Revenue and net profit by branch:
+-- SELECT b.name AS branch, COUNT(s.id) AS orders,
+--        SUM(s.total_revenue) AS revenue, SUM(s.total_profit) AS profit
 -- FROM sales s
 -- JOIN branches b ON b.id = s.branch_id
 -- GROUP BY b.id, b.name

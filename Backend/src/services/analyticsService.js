@@ -1,4 +1,4 @@
-const { db } = require('../config/db');
+const { queryAll, queryOne } = require('../config/db');
 
 function formatLocalDate(date) {
   const y = date.getFullYear();
@@ -27,7 +27,7 @@ function getStartDateForPeriod(period) {
   return null;
 }
 
-function getPredictiveStockAlerts(branchId = null) {
+async function getPredictiveStockAlerts(branchId = null) {
   const params = [];
   let branchFilter = '';
   if (branchId) {
@@ -35,9 +35,8 @@ function getPredictiveStockAlerts(branchId = null) {
     params.push(Number(branchId));
   }
 
-  const rows = db
-    .prepare(
-      `SELECT
+  const rows = await queryAll(
+    `SELECT
         bi.branch_id,
         b.name AS branch_name,
         b.code AS branch_code,
@@ -63,9 +62,9 @@ function getPredictiveStockAlerts(branchId = null) {
       JOIN products p ON p.id = bi.product_id
       LEFT JOIN categories c ON c.id = p.category_id
       WHERE p.is_active = 1 AND b.is_active = 1 ${branchFilter}
-      ORDER BY bi.quantity ASC, sold_last_30d DESC`
-    )
-    .all(...params);
+      ORDER BY bi.quantity ASC, sold_last_30d DESC`,
+    params
+  );
 
   const alerts = [];
   for (const row of rows) {
@@ -133,7 +132,7 @@ function getPredictiveStockAlerts(branchId = null) {
   return alerts;
 }
 
-function getProfitSummary(branchId = null, period = '30d') {
+async function getProfitSummary(branchId = null, period = '30d') {
   const conditions = ['1=1'];
   const params = [];
 
@@ -149,26 +148,26 @@ function getProfitSummary(branchId = null, period = '30d') {
   }
 
   const where = conditions.join(' AND ');
-  const summary = db
-    .prepare(
+  const summary =
+    (await queryOne(
       `SELECT
         COUNT(*) AS orders_count,
         COALESCE(SUM(total_revenue), 0) AS revenue,
         COALESCE(SUM(total_cost), 0) AS cost,
         COALESCE(SUM(total_profit), 0) AS profit
        FROM sales
-       WHERE ${where}`
-    )
-    .get(...params);
+       WHERE ${where}`,
+      params
+    )) || {};
 
-  const unitsRow = db
-    .prepare(
+  const unitsRow =
+    (await queryOne(
       `SELECT COALESCE(SUM(si.quantity), 0) AS units_sold
        FROM sale_items si
        JOIN sales s ON s.id = si.sale_id
-       WHERE ${conditions.map((c) => (c === '1=1' ? '1=1' : 's.' + c)).join(' AND ')}`
-    )
-    .get(...params);
+       WHERE ${conditions.map((c) => (c === '1=1' ? '1=1' : 's.' + c)).join(' AND ')}`,
+      params
+    )) || {};
 
   const revenue = Number(summary.revenue || 0);
   const cost = Number(summary.cost || 0);
@@ -188,14 +187,13 @@ function getProfitSummary(branchId = null, period = '30d') {
   };
 }
 
-function getSmartInsights(branchId = null) {
+async function getSmartInsights(branchId = null) {
   const branchCond = branchId ? 'AND s.branch_id = ?' : '';
   const branchParams = branchId ? [Number(branchId)] : [];
 
   // 1. Top Selling Product (last 30d or all-time if none)
-  let topSelling = db
-    .prepare(
-      `SELECT
+  let topSelling = await queryOne(
+    `SELECT
         p.id AS product_id,
         p.product_code,
         p.name AS product_name,
@@ -210,14 +208,13 @@ function getSmartInsights(branchId = null) {
        WHERE s.created_at >= datetime('now', '-30 days') ${branchCond}
        GROUP BY p.id
        ORDER BY revenue DESC
-       LIMIT 1`
-    )
-    .get(...branchParams);
+       LIMIT 1`,
+    branchParams
+  );
 
   if (!topSelling) {
-    topSelling = db
-      .prepare(
-        `SELECT
+    topSelling = await queryOne(
+      `SELECT
           p.id AS product_id,
           p.product_code,
           p.name AS product_name,
@@ -232,15 +229,14 @@ function getSmartInsights(branchId = null) {
          WHERE 1=1 ${branchCond}
          GROUP BY p.id
          ORDER BY revenue DESC
-         LIMIT 1`
-      )
-      .get(...branchParams);
+         LIMIT 1`,
+      branchParams
+    );
   }
 
   // 2. Best Seller This Week (7 days)
-  const bestSellerThisWeek = db
-    .prepare(
-      `SELECT
+  const bestSellerThisWeek = await queryOne(
+    `SELECT
         p.id AS product_id,
         p.product_code,
         p.name AS product_name,
@@ -253,15 +249,14 @@ function getSmartInsights(branchId = null) {
        WHERE s.created_at >= datetime('now', '-7 days') ${branchCond}
        GROUP BY p.id
        ORDER BY units_sold DESC, revenue DESC
-       LIMIT 1`
-    )
-    .get(...branchParams);
+       LIMIT 1`,
+    branchParams
+  );
 
   // 3. Slow Moving Products (in stock, 0 sales in last 30 days)
   const slowInvCond = branchId ? 'AND bi.branch_id = ?' : '';
-  const slowMoving = db
-    .prepare(
-      `SELECT
+  const slowMoving = await queryAll(
+    `SELECT
         p.id AS product_id,
         p.product_code,
         p.name AS product_name,
@@ -289,14 +284,13 @@ function getSmartInsights(branchId = null) {
        GROUP BY p.id
        HAVING stock_on_hand > 0
        ORDER BY tied_up_capital DESC
-       LIMIT 5`
-    )
-    .all(...(branchId ? [Number(branchId), Number(branchId), Number(branchId)] : []));
+       LIMIT 5`,
+    branchId ? [Number(branchId), Number(branchId), Number(branchId)] : []
+  );
 
   // 4. Highest Margin Product
-  const highestMargin = db
-    .prepare(
-      `SELECT
+  const highestMargin = await queryOne(
+    `SELECT
         p.id AS product_id,
         p.product_code,
         p.name AS product_name,
@@ -307,13 +301,11 @@ function getSmartInsights(branchId = null) {
        WHERE p.is_active = 1 AND p.selling_price > 0
        ORDER BY margin_pct DESC
        LIMIT 1`
-    )
-    .get();
+  );
 
   // 5. Top Performing Branch (last 30 days)
-  const topBranch = db
-    .prepare(
-      `SELECT
+  const topBranch = await queryOne(
+    `SELECT
         b.id AS branch_id,
         b.name AS branch_name,
         b.city,
@@ -326,8 +318,7 @@ function getSmartInsights(branchId = null) {
        GROUP BY b.id
        ORDER BY revenue DESC
        LIMIT 1`
-    )
-    .get();
+  );
 
   return {
     topSellingProduct: topSelling
@@ -368,13 +359,12 @@ function getSmartInsights(branchId = null) {
   };
 }
 
-function getSalesForecast(branchId = null) {
+async function getSalesForecast(branchId = null) {
   const branchCond = branchId ? 'WHERE branch_id = ?' : '';
   const params = branchId ? [Number(branchId)] : [];
 
-  const monthlyRows = db
-    .prepare(
-      `SELECT
+  const monthlyRows = await queryAll(
+    `SELECT
         strftime('%Y-%m', created_at) AS month_key,
         COALESCE(SUM(total_revenue), 0) AS revenue,
         COALESCE(SUM(total_cost), 0) AS cost,
@@ -383,9 +373,9 @@ function getSalesForecast(branchId = null) {
        FROM sales
        ${branchCond}
        GROUP BY strftime('%Y-%m', created_at)
-       ORDER BY month_key ASC`
-    )
-    .all(...params);
+       ORDER BY month_key ASC`,
+    params
+  );
 
   // Build last 6 months series
   const now = new Date();
@@ -512,14 +502,13 @@ function getSalesForecast(branchId = null) {
   };
 }
 
-function getExecutiveDashboardData(branchId = null, period = '30d') {
+async function getExecutiveDashboardData(branchId = null, period = '30d') {
   const branchCond = branchId ? 'AND s.branch_id = ?' : '';
   const branchParams = branchId ? [Number(branchId)] : [];
 
   // 1. Daily Sales (last 14 days)
-  const dailyRaw = db
-    .prepare(
-      `SELECT
+  const dailyRaw = await queryAll(
+    `SELECT
         date(s.created_at) AS day,
         COUNT(*) AS orders,
         COALESCE(SUM(s.total_revenue), 0) AS revenue,
@@ -528,9 +517,9 @@ function getExecutiveDashboardData(branchId = null, period = '30d') {
        FROM sales s
        WHERE s.created_at >= datetime('now', '-13 days') ${branchCond}
        GROUP BY date(s.created_at)
-       ORDER BY day ASC`
-    )
-    .all(...branchParams);
+       ORDER BY day ASC`,
+    branchParams
+  );
 
   const dailyMap = new Map(dailyRaw.map((r) => [r.day, r]));
   const dailySales = [];
@@ -563,24 +552,24 @@ function getExecutiveDashboardData(branchId = null, period = '30d') {
     const startStr = formatLocalDate(start) + ' 00:00:00';
     const endStr = formatLocalDate(end) + ' 23:59:59';
 
-    const row = db
-      .prepare(
+    const row =
+      (await queryOne(
         `SELECT
           COUNT(*) AS orders,
           COALESCE(SUM(s.total_revenue), 0) AS revenue,
           COALESCE(SUM(s.total_cost), 0) AS cost,
           COALESCE(SUM(s.total_profit), 0) AS profit
          FROM sales s
-         WHERE s.created_at BETWEEN ? AND ? ${branchCond}`
-      )
-      .get(startStr, endStr, ...branchParams);
+         WHERE s.created_at BETWEEN ? AND ? ${branchCond}`,
+        [startStr, endStr, ...branchParams]
+      )) || { orders: 0, revenue: 0, cost: 0, profit: 0 };
 
     weeklySales.push({
       label: `${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`,
-      orders: row.orders,
-      revenue: Math.round(row.revenue),
-      cost: Math.round(row.cost),
-      profit: Math.round(row.profit),
+      orders: Number(row.orders || 0),
+      revenue: Math.round(row.revenue || 0),
+      cost: Math.round(row.cost || 0),
+      profit: Math.round(row.profit || 0),
     });
   }
 
@@ -591,9 +580,8 @@ function getExecutiveDashboardData(branchId = null, period = '30d') {
   if (startPeriod) topProdParams.push(startPeriod);
   if (branchId) topProdParams.push(Number(branchId));
 
-  const topProducts = db
-    .prepare(
-      `SELECT
+  const topProducts = await queryAll(
+    `SELECT
         p.id,
         p.product_code,
         p.name,
@@ -607,17 +595,16 @@ function getExecutiveDashboardData(branchId = null, period = '30d') {
        WHERE 1=1 ${periodCond} ${branchCond}
        GROUP BY p.id
        ORDER BY revenue DESC
-       LIMIT 7`
-    )
-    .all(...topProdParams);
+       LIMIT 7`,
+    topProdParams
+  );
 
   // 4. Inventory Value (by Branch and by Category)
   const invBranchCond = branchId ? 'AND bi.branch_id = ?' : '';
   const invParams = branchId ? [Number(branchId)] : [];
 
-  const inventoryByBranch = db
-    .prepare(
-      `SELECT
+  const inventoryByBranch = await queryAll(
+    `SELECT
         b.id AS branch_id,
         b.name AS branch_name,
         b.city,
@@ -631,12 +618,10 @@ function getExecutiveDashboardData(branchId = null, period = '30d') {
        WHERE b.is_active = 1
        GROUP BY b.id
        ORDER BY retail_value DESC`
-    )
-    .all();
+  );
 
-  const inventoryByCategory = db
-    .prepare(
-      `SELECT
+  const inventoryByCategory = await queryAll(
+    `SELECT
         COALESCE(c.name, 'Uncategorized') AS category,
         COALESCE(c.color, '#6366f1') AS color,
         COALESCE(SUM(bi.quantity), 0) AS total_units,
@@ -647,31 +632,30 @@ function getExecutiveDashboardData(branchId = null, period = '30d') {
        JOIN branch_inventory bi ON bi.product_id = p.id
        WHERE p.is_active = 1 ${invBranchCond}
        GROUP BY c.id
-       ORDER BY retail_value DESC`
-    )
-    .all(...invParams);
+       ORDER BY retail_value DESC`,
+    invParams
+  );
 
   const inventoryTotals = inventoryByCategory.reduce(
     (acc, item) => ({
-      total_units: acc.total_units + item.total_units,
-      cost_value: acc.cost_value + item.cost_value,
-      retail_value: acc.retail_value + item.retail_value,
+      total_units: acc.total_units + Number(item.total_units || 0),
+      cost_value: acc.cost_value + Number(item.cost_value || 0),
+      retail_value: acc.retail_value + Number(item.retail_value || 0),
     }),
     { total_units: 0, cost_value: 0, retail_value: 0 }
   );
 
   // 5. Sales Forecast & Monthly Revenue
-  const forecast = getSalesForecast(branchId);
+  const forecast = await getSalesForecast(branchId);
 
   // 6. Profit Summary & Smart Insights & Predictive Low Stock
-  const profitSummary = getProfitSummary(branchId, period);
-  const predictiveAlerts = getPredictiveStockAlerts(branchId);
-  const smartInsights = getSmartInsights(branchId);
+  const profitSummary = await getProfitSummary(branchId, period);
+  const predictiveAlerts = await getPredictiveStockAlerts(branchId);
+  const smartInsights = await getSmartInsights(branchId);
 
   // 7. Category Revenue Breakdown
-  const categoryRevenue = db
-    .prepare(
-      `SELECT
+  const categoryRevenue = await queryAll(
+    `SELECT
         COALESCE(c.name, 'Uncategorized') AS category,
         COALESCE(c.color, '#6366f1') AS color,
         ROUND(SUM(si.line_revenue)) AS revenue,
@@ -683,37 +667,38 @@ function getExecutiveDashboardData(branchId = null, period = '30d') {
        LEFT JOIN categories c ON c.id = p.category_id
        WHERE 1=1 ${periodCond} ${branchCond}
        GROUP BY c.id
-       ORDER BY revenue DESC`
-    )
-    .all(...topProdParams);
+       ORDER BY revenue DESC`,
+    topProdParams
+  );
 
   // 8. Overview Counts (Today / Week / Month + Total Products / Categories)
   const branchWhereOnly = branchId ? 'AND branch_id = ?' : '';
-  const todayRevenue = db
-    .prepare(
+  const todayRevenue =
+    (await queryOne(
       `SELECT COALESCE(ROUND(SUM(total_revenue)), 0) AS rev, COALESCE(ROUND(SUM(total_profit)), 0) AS prof
-       FROM sales WHERE date(created_at) = date('now') ${branchWhereOnly}`
-    )
-    .get(...branchParams);
-  const weekRevenue = db
-    .prepare(
+       FROM sales WHERE date(created_at) = date('now') ${branchWhereOnly}`,
+      branchParams
+    )) || { rev: 0, prof: 0 };
+  const weekRevenue =
+    (await queryOne(
       `SELECT COALESCE(ROUND(SUM(total_revenue)), 0) AS rev
-       FROM sales WHERE created_at >= datetime('now', '-7 days') ${branchWhereOnly}`
-    )
-    .get(...branchParams);
-  const monthRevenue = db
-    .prepare(
+       FROM sales WHERE created_at >= datetime('now', '-7 days') ${branchWhereOnly}`,
+      branchParams
+    )) || { rev: 0 };
+  const monthRevenue =
+    (await queryOne(
       `SELECT COALESCE(ROUND(SUM(total_revenue)), 0) AS rev
-       FROM sales WHERE strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now') ${branchWhereOnly}`
-    )
-    .get(...branchParams);
-  const totalProducts = db.prepare('SELECT COUNT(*) AS cnt FROM products WHERE is_active = 1').get().cnt;
-  const totalCategories = db.prepare('SELECT COUNT(*) AS cnt FROM categories').get().cnt;
+       FROM sales WHERE strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now') ${branchWhereOnly}`,
+      branchParams
+    )) || { rev: 0 };
+  const totalProductsRow = await queryOne('SELECT COUNT(*) AS cnt FROM products WHERE is_active = 1');
+  const totalCategoriesRow = await queryOne('SELECT COUNT(*) AS cnt FROM categories');
+  const totalProducts = Number(totalProductsRow?.cnt || 0);
+  const totalCategories = Number(totalCategoriesRow?.cnt || 0);
 
   // 9. Staff Performance Tracking
-  const staffPerformance = db
-    .prepare(
-      `SELECT
+  const staffPerformance = await queryAll(
+    `SELECT
         u.id AS user_id,
         u.name AS staff_name,
         u.role,
@@ -732,9 +717,9 @@ function getExecutiveDashboardData(branchId = null, period = '30d') {
        LEFT JOIN sales s ON s.cashier_id = u.id ${periodCond} ${branchCond}
        WHERE u.is_active = 1
        GROUP BY u.id
-       ORDER BY total_sales DESC`
-    )
-    .all(...topProdParams, ...topProdParams);
+       ORDER BY total_sales DESC`,
+    [...topProdParams, ...topProdParams]
+  );
 
   // 10. Smart Recommendations
   const recommendations = predictiveAlerts.slice(0, 6).map((a) => ({

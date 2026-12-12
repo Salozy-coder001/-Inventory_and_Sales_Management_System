@@ -26,6 +26,7 @@ try {
   const health = await jsonFetch('/api/health');
   assert.equal(health.status, 200);
   assert.equal(health.data.status, 'ok');
+  assert.ok(['mysql', 'sqlite'].includes(health.data.database));
 
   // 2. Unauthorized guard on protected route
   const unauth = await jsonFetch('/api/products');
@@ -121,6 +122,40 @@ try {
   });
   assert.equal(meRes.status, 200);
   assert.equal(meRes.data.user.email, regEmail);
+
+  // 7. POS sale transaction + predictive analytics + forecast + notifications
+  const prodsRes = await jsonFetch('/api/products?branchId=1', {
+    headers: { Authorization: `Bearer ${staffToken}` },
+  });
+  assert.equal(prodsRes.status, 200);
+  assert.ok(Array.isArray(prodsRes.data.products) && prodsRes.data.products.length > 0);
+  const firstProd = prodsRes.data.products.find((p) => Number(p.branch_stock || 0) > 1);
+  assert.ok(firstProd, 'Expected at least one seeded in-stock product in branch 1');
+
+  const saleRes = await jsonFetch('/api/sales', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${staffToken}` },
+    body: JSON.stringify({
+      branch_id: 1,
+      payment_method: 'POS',
+      customer_name: 'Smoke Test Buyer',
+      items: [{ product_id: firstProd.id, quantity: 1 }],
+    }),
+  });
+  assert.equal(saleRes.status, 201);
+  assert.ok(saleRes.data.sale?.id);
+
+  const forecastRes = await jsonFetch('/api/analytics/forecast', {
+    headers: { Authorization: `Bearer ${staffToken}` },
+  });
+  assert.equal(forecastRes.status, 200);
+  assert.ok(Array.isArray(forecastRes.data.forecast?.chart_series));
+
+  const notifRes = await jsonFetch('/api/notifications', {
+    headers: { Authorization: `Bearer ${staffToken}` },
+  });
+  assert.equal(notifRes.status, 200);
+  assert.ok(Array.isArray(notifRes.data.notifications));
 
   console.log('STOCKIQ_SMOKE_TESTS_PASSED');
 } finally {
