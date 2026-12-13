@@ -191,27 +191,108 @@ async function getSmartInsights(branchId = null) {
   const branchCond = branchId ? 'AND s.branch_id = ?' : '';
   const branchParams = branchId ? [Number(branchId)] : [];
 
-  // 1. Top Selling Product (last 30d or all-time if none)
-  let topSelling = await queryOne(
-    `SELECT
-        p.id AS product_id,
-        p.product_code,
-        p.name AS product_name,
-        c.name AS category_name,
-        SUM(si.quantity) AS units_sold,
-        SUM(si.line_revenue) AS revenue,
-        SUM(si.line_profit) AS profit
-       FROM sale_items si
-       JOIN sales s ON s.id = si.sale_id
-       JOIN products p ON p.id = si.product_id
-       LEFT JOIN categories c ON c.id = p.category_id
-       WHERE s.created_at >= datetime('now', '-30 days') ${branchCond}
-       GROUP BY p.id
-       ORDER BY revenue DESC
-       LIMIT 1`,
-    branchParams
-  );
+  const slowInvCond = branchId ? 'AND bi.branch_id = ?' : '';
+  const [recentTopSelling, bestSellerThisWeek, slowMoving, highestMargin, topBranch] =
+    await Promise.all([
+      queryOne(
+        `SELECT
+          p.id AS product_id,
+          p.product_code,
+          p.name AS product_name,
+          c.name AS category_name,
+          SUM(si.quantity) AS units_sold,
+          SUM(si.line_revenue) AS revenue,
+          SUM(si.line_profit) AS profit
+         FROM sale_items si
+         JOIN sales s ON s.id = si.sale_id
+         JOIN products p ON p.id = si.product_id
+         LEFT JOIN categories c ON c.id = p.category_id
+         WHERE s.created_at >= datetime('now', '-30 days') ${branchCond}
+         GROUP BY p.id
+         ORDER BY revenue DESC
+         LIMIT 1`,
+        branchParams
+      ),
+      queryOne(
+        `SELECT
+          p.id AS product_id,
+          p.product_code,
+          p.name AS product_name,
+          SUM(si.quantity) AS units_sold,
+          SUM(si.line_revenue) AS revenue,
+          SUM(si.line_profit) AS profit
+         FROM sale_items si
+         JOIN sales s ON s.id = si.sale_id
+         JOIN products p ON p.id = si.product_id
+         WHERE s.created_at >= datetime('now', '-7 days') ${branchCond}
+         GROUP BY p.id
+         ORDER BY units_sold DESC, revenue DESC
+         LIMIT 1`,
+        branchParams
+      ),
+      queryAll(
+        `SELECT
+          p.id AS product_id,
+          p.product_code,
+          p.name AS product_name,
+          c.name AS category_name,
+          SUM(bi.quantity) AS stock_on_hand,
+          SUM(bi.quantity * p.cost_price) AS tied_up_capital,
+          (
+            SELECT MAX(s2.created_at)
+            FROM sale_items si2
+            JOIN sales s2 ON s2.id = si2.sale_id
+            WHERE si2.product_id = p.id ${branchId ? 'AND s2.branch_id = ?' : ''}
+          ) AS last_sold_at
+         FROM products p
+         JOIN branch_inventory bi ON bi.product_id = p.id
+         LEFT JOIN categories c ON c.id = p.category_id
+         WHERE p.is_active = 1 ${slowInvCond}
+           AND NOT EXISTS (
+             SELECT 1
+             FROM sale_items si
+             JOIN sales s ON s.id = si.sale_id
+             WHERE si.product_id = p.id
+               AND s.created_at >= datetime('now', '-30 days')
+               ${branchCond}
+           )
+         GROUP BY p.id
+         HAVING stock_on_hand > 0
+         ORDER BY tied_up_capital DESC
+         LIMIT 5`,
+        branchId ? [Number(branchId), Number(branchId), Number(branchId)] : []
+      ),
+      queryOne(
+        `SELECT
+          p.id AS product_id,
+          p.product_code,
+          p.name AS product_name,
+          p.cost_price,
+          p.selling_price,
+          ROUND(((p.selling_price - p.cost_price) / NULLIF(p.selling_price, 0)) * 100, 1) AS margin_pct
+         FROM products p
+         WHERE p.is_active = 1 AND p.selling_price > 0
+         ORDER BY margin_pct DESC
+         LIMIT 1`
+      ),
+      queryOne(
+        `SELECT
+          b.id AS branch_id,
+          b.name AS branch_name,
+          b.city,
+          COUNT(s.id) AS orders_count,
+          COALESCE(SUM(s.total_revenue), 0) AS revenue,
+          COALESCE(SUM(s.total_profit), 0) AS profit
+         FROM branches b
+         LEFT JOIN sales s ON s.branch_id = b.id AND s.created_at >= datetime('now', '-30 days')
+         WHERE b.is_active = 1
+         GROUP BY b.id
+         ORDER BY revenue DESC
+         LIMIT 1`
+      ),
+    ]);
 
+  let topSelling = recentTopSelling;
   if (!topSelling) {
     topSelling = await queryOne(
       `SELECT
@@ -233,92 +314,6 @@ async function getSmartInsights(branchId = null) {
       branchParams
     );
   }
-
-  // 2. Best Seller This Week (7 days)
-  const bestSellerThisWeek = await queryOne(
-    `SELECT
-        p.id AS product_id,
-        p.product_code,
-        p.name AS product_name,
-        SUM(si.quantity) AS units_sold,
-        SUM(si.line_revenue) AS revenue,
-        SUM(si.line_profit) AS profit
-       FROM sale_items si
-       JOIN sales s ON s.id = si.sale_id
-       JOIN products p ON p.id = si.product_id
-       WHERE s.created_at >= datetime('now', '-7 days') ${branchCond}
-       GROUP BY p.id
-       ORDER BY units_sold DESC, revenue DESC
-       LIMIT 1`,
-    branchParams
-  );
-
-  // 3. Slow Moving Products (in stock, 0 sales in last 30 days)
-  const slowInvCond = branchId ? 'AND bi.branch_id = ?' : '';
-  const slowMoving = await queryAll(
-    `SELECT
-        p.id AS product_id,
-        p.product_code,
-        p.name AS product_name,
-        c.name AS category_name,
-        SUM(bi.quantity) AS stock_on_hand,
-        SUM(bi.quantity * p.cost_price) AS tied_up_capital,
-        (
-          SELECT MAX(s2.created_at)
-          FROM sale_items si2
-          JOIN sales s2 ON s2.id = si2.sale_id
-          WHERE si2.product_id = p.id ${branchId ? 'AND s2.branch_id = ?' : ''}
-        ) AS last_sold_at
-       FROM products p
-       JOIN branch_inventory bi ON bi.product_id = p.id
-       LEFT JOIN categories c ON c.id = p.category_id
-       WHERE p.is_active = 1 ${slowInvCond}
-         AND NOT EXISTS (
-           SELECT 1
-           FROM sale_items si
-           JOIN sales s ON s.id = si.sale_id
-           WHERE si.product_id = p.id
-             AND s.created_at >= datetime('now', '-30 days')
-             ${branchCond}
-         )
-       GROUP BY p.id
-       HAVING stock_on_hand > 0
-       ORDER BY tied_up_capital DESC
-       LIMIT 5`,
-    branchId ? [Number(branchId), Number(branchId), Number(branchId)] : []
-  );
-
-  // 4. Highest Margin Product
-  const highestMargin = await queryOne(
-    `SELECT
-        p.id AS product_id,
-        p.product_code,
-        p.name AS product_name,
-        p.cost_price,
-        p.selling_price,
-        ROUND(((p.selling_price - p.cost_price) / NULLIF(p.selling_price, 0)) * 100, 1) AS margin_pct
-       FROM products p
-       WHERE p.is_active = 1 AND p.selling_price > 0
-       ORDER BY margin_pct DESC
-       LIMIT 1`
-  );
-
-  // 5. Top Performing Branch (last 30 days)
-  const topBranch = await queryOne(
-    `SELECT
-        b.id AS branch_id,
-        b.name AS branch_name,
-        b.city,
-        COUNT(s.id) AS orders_count,
-        COALESCE(SUM(s.total_revenue), 0) AS revenue,
-        COALESCE(SUM(s.total_profit), 0) AS profit
-       FROM branches b
-       LEFT JOIN sales s ON s.branch_id = b.id AND s.created_at >= datetime('now', '-30 days')
-       WHERE b.is_active = 1
-       GROUP BY b.id
-       ORDER BY revenue DESC
-       LIMIT 1`
-  );
 
   return {
     topSellingProduct: topSelling
@@ -542,99 +537,182 @@ async function getExecutiveDashboardData(branchId = null, period = '30d') {
     });
   }
 
-  // 2. Weekly Sales (last 8 weeks)
-  const weeklySales = [];
+  // 2. Weekly Sales (last 8 weeks, parallelized)
+  const weekWindows = [];
   for (let w = 7; w >= 0; w--) {
     const end = new Date();
     end.setDate(end.getDate() - w * 7);
     const start = new Date(end);
     start.setDate(start.getDate() - 6);
-    const startStr = formatLocalDate(start) + ' 00:00:00';
-    const endStr = formatLocalDate(end) + ' 23:59:59';
-
-    const row =
-      (await queryOne(
-        `SELECT
-          COUNT(*) AS orders,
-          COALESCE(SUM(s.total_revenue), 0) AS revenue,
-          COALESCE(SUM(s.total_cost), 0) AS cost,
-          COALESCE(SUM(s.total_profit), 0) AS profit
-         FROM sales s
-         WHERE s.created_at BETWEEN ? AND ? ${branchCond}`,
-        [startStr, endStr, ...branchParams]
-      )) || { orders: 0, revenue: 0, cost: 0, profit: 0 };
-
-    weeklySales.push({
-      label: `${start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`,
-      orders: Number(row.orders || 0),
-      revenue: Math.round(row.revenue || 0),
-      cost: Math.round(row.cost || 0),
-      profit: Math.round(row.profit || 0),
+    weekWindows.push({
+      start,
+      startStr: formatLocalDate(start) + ' 00:00:00',
+      endStr: formatLocalDate(end) + ' 23:59:59',
     });
   }
 
-  // 3. Top Products (top 7 in selected period)
   const startPeriod = getStartDateForPeriod(period);
   const periodCond = startPeriod ? 'AND s.created_at >= ?' : '';
   const topProdParams = [];
   if (startPeriod) topProdParams.push(startPeriod);
   if (branchId) topProdParams.push(Number(branchId));
 
-  const topProducts = await queryAll(
-    `SELECT
-        p.id,
-        p.product_code,
-        p.name,
-        SUM(si.quantity) AS units_sold,
-        ROUND(SUM(si.line_revenue)) AS revenue,
-        ROUND(SUM(si.line_cost)) AS cost,
-        ROUND(SUM(si.line_profit)) AS profit
-       FROM sale_items si
-       JOIN sales s ON s.id = si.sale_id
-       JOIN products p ON p.id = si.product_id
-       WHERE 1=1 ${periodCond} ${branchCond}
-       GROUP BY p.id
-       ORDER BY revenue DESC
-       LIMIT 7`,
-    topProdParams
-  );
-
-  // 4. Inventory Value (by Branch and by Category)
   const invBranchCond = branchId ? 'AND bi.branch_id = ?' : '';
   const invParams = branchId ? [Number(branchId)] : [];
+  const branchWhereOnly = branchId ? 'AND branch_id = ?' : '';
 
-  const inventoryByBranch = await queryAll(
-    `SELECT
-        b.id AS branch_id,
-        b.name AS branch_name,
-        b.city,
-        COALESCE(SUM(bi.quantity), 0) AS total_units,
-        ROUND(COALESCE(SUM(bi.quantity * p.cost_price), 0)) AS cost_value,
-        ROUND(COALESCE(SUM(bi.quantity * p.selling_price), 0)) AS retail_value,
-        ROUND(COALESCE(SUM(bi.quantity * (p.selling_price - p.cost_price)), 0)) AS potential_profit
-       FROM branches b
-       LEFT JOIN branch_inventory bi ON bi.branch_id = b.id
-       LEFT JOIN products p ON p.id = bi.product_id AND p.is_active = 1
-       WHERE b.is_active = 1
-       GROUP BY b.id
-       ORDER BY retail_value DESC`
-  );
+  const [
+    weeklyRows,
+    topProducts,
+    inventoryByBranch,
+    inventoryByCategory,
+    forecast,
+    profitSummary,
+    predictiveAlerts,
+    smartInsights,
+    categoryRevenue,
+    todayRevenueRow,
+    weekRevenueRow,
+    monthRevenueRow,
+    totalProductsRow,
+    totalCategoriesRow,
+    staffPerformance,
+  ] = await Promise.all([
+    Promise.all(
+      weekWindows.map((win) =>
+        queryOne(
+          `SELECT
+            COUNT(*) AS orders,
+            COALESCE(SUM(s.total_revenue), 0) AS revenue,
+            COALESCE(SUM(s.total_cost), 0) AS cost,
+            COALESCE(SUM(s.total_profit), 0) AS profit
+           FROM sales s
+           WHERE s.created_at BETWEEN ? AND ? ${branchCond}`,
+          [win.startStr, win.endStr, ...branchParams]
+        )
+      )
+    ),
+    queryAll(
+      `SELECT
+          p.id,
+          p.product_code,
+          p.name,
+          SUM(si.quantity) AS units_sold,
+          ROUND(SUM(si.line_revenue)) AS revenue,
+          ROUND(SUM(si.line_cost)) AS cost,
+          ROUND(SUM(si.line_profit)) AS profit
+         FROM sale_items si
+         JOIN sales s ON s.id = si.sale_id
+         JOIN products p ON p.id = si.product_id
+         WHERE 1=1 ${periodCond} ${branchCond}
+         GROUP BY p.id
+         ORDER BY revenue DESC
+         LIMIT 7`,
+      topProdParams
+    ),
+    queryAll(
+      `SELECT
+          b.id AS branch_id,
+          b.name AS branch_name,
+          b.city,
+          COALESCE(SUM(bi.quantity), 0) AS total_units,
+          ROUND(COALESCE(SUM(bi.quantity * p.cost_price), 0)) AS cost_value,
+          ROUND(COALESCE(SUM(bi.quantity * p.selling_price), 0)) AS retail_value,
+          ROUND(COALESCE(SUM(bi.quantity * (p.selling_price - p.cost_price)), 0)) AS potential_profit
+         FROM branches b
+         LEFT JOIN branch_inventory bi ON bi.branch_id = b.id
+         LEFT JOIN products p ON p.id = bi.product_id AND p.is_active = 1
+         WHERE b.is_active = 1
+         GROUP BY b.id
+         ORDER BY retail_value DESC`
+    ),
+    queryAll(
+      `SELECT
+          COALESCE(c.name, 'Uncategorized') AS category,
+          COALESCE(c.color, '#6366f1') AS color,
+          COALESCE(SUM(bi.quantity), 0) AS total_units,
+          ROUND(COALESCE(SUM(bi.quantity * p.cost_price), 0)) AS cost_value,
+          ROUND(COALESCE(SUM(bi.quantity * p.selling_price), 0)) AS retail_value
+         FROM products p
+         LEFT JOIN categories c ON c.id = p.category_id
+         JOIN branch_inventory bi ON bi.product_id = p.id
+         WHERE p.is_active = 1 ${invBranchCond}
+         GROUP BY c.id
+         ORDER BY retail_value DESC`,
+      invParams
+    ),
+    getSalesForecast(branchId),
+    getProfitSummary(branchId, period),
+    getPredictiveStockAlerts(branchId),
+    getSmartInsights(branchId),
+    queryAll(
+      `SELECT
+          COALESCE(c.name, 'Uncategorized') AS category,
+          COALESCE(c.color, '#6366f1') AS color,
+          ROUND(SUM(si.line_revenue)) AS revenue,
+          ROUND(SUM(si.line_profit)) AS profit,
+          SUM(si.quantity) AS units_sold
+         FROM sale_items si
+         JOIN sales s ON s.id = si.sale_id
+         JOIN products p ON p.id = si.product_id
+         LEFT JOIN categories c ON c.id = p.category_id
+         WHERE 1=1 ${periodCond} ${branchCond}
+         GROUP BY c.id
+         ORDER BY revenue DESC`,
+      topProdParams
+    ),
+    queryOne(
+      `SELECT COALESCE(ROUND(SUM(total_revenue)), 0) AS rev, COALESCE(ROUND(SUM(total_profit)), 0) AS prof
+       FROM sales WHERE date(created_at) = date('now') ${branchWhereOnly}`,
+      branchParams
+    ),
+    queryOne(
+      `SELECT COALESCE(ROUND(SUM(total_revenue)), 0) AS rev
+       FROM sales WHERE created_at >= datetime('now', '-7 days') ${branchWhereOnly}`,
+      branchParams
+    ),
+    queryOne(
+      `SELECT COALESCE(ROUND(SUM(total_revenue)), 0) AS rev
+       FROM sales WHERE strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now') ${branchWhereOnly}`,
+      branchParams
+    ),
+    queryOne('SELECT COUNT(*) AS cnt FROM products WHERE is_active = 1'),
+    queryOne('SELECT COUNT(*) AS cnt FROM categories'),
+    queryAll(
+      `SELECT
+          u.id AS user_id,
+          u.name AS staff_name,
+          u.role,
+          b.name AS branch_name,
+          COUNT(s.id) AS transactions,
+          COALESCE(ROUND(SUM(s.total_revenue)), 0) AS total_sales,
+          COALESCE(ROUND(SUM(s.total_profit)), 0) AS total_profit,
+          COALESCE((
+            SELECT SUM(si.quantity)
+            FROM sale_items si
+            JOIN sales s2 ON s2.id = si.sale_id
+            WHERE s2.cashier_id = u.id ${periodCond.replace(/s\./g, 's2.')} ${branchId ? 'AND s2.branch_id = ?' : ''}
+          ), 0) AS units_sold
+         FROM users u
+         LEFT JOIN branches b ON b.id = u.branch_id
+         LEFT JOIN sales s ON s.cashier_id = u.id ${periodCond} ${branchCond}
+         WHERE u.is_active = 1
+         GROUP BY u.id
+         ORDER BY total_sales DESC`,
+      [...topProdParams, ...topProdParams]
+    ),
+  ]);
 
-  const inventoryByCategory = await queryAll(
-    `SELECT
-        COALESCE(c.name, 'Uncategorized') AS category,
-        COALESCE(c.color, '#6366f1') AS color,
-        COALESCE(SUM(bi.quantity), 0) AS total_units,
-        ROUND(COALESCE(SUM(bi.quantity * p.cost_price), 0)) AS cost_value,
-        ROUND(COALESCE(SUM(bi.quantity * p.selling_price), 0)) AS retail_value
-       FROM products p
-       LEFT JOIN categories c ON c.id = p.category_id
-       JOIN branch_inventory bi ON bi.product_id = p.id
-       WHERE p.is_active = 1 ${invBranchCond}
-       GROUP BY c.id
-       ORDER BY retail_value DESC`,
-    invParams
-  );
+  const weeklySales = weekWindows.map((win, idx) => {
+    const row = weeklyRows[idx] || { orders: 0, revenue: 0, cost: 0, profit: 0 };
+    return {
+      label: `${win.start.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`,
+      orders: Number(row.orders || 0),
+      revenue: Math.round(row.revenue || 0),
+      cost: Math.round(row.cost || 0),
+      profit: Math.round(row.profit || 0),
+    };
+  });
 
   const inventoryTotals = inventoryByCategory.reduce(
     (acc, item) => ({
@@ -645,81 +723,11 @@ async function getExecutiveDashboardData(branchId = null, period = '30d') {
     { total_units: 0, cost_value: 0, retail_value: 0 }
   );
 
-  // 5. Sales Forecast & Monthly Revenue
-  const forecast = await getSalesForecast(branchId);
-
-  // 6. Profit Summary & Smart Insights & Predictive Low Stock
-  const profitSummary = await getProfitSummary(branchId, period);
-  const predictiveAlerts = await getPredictiveStockAlerts(branchId);
-  const smartInsights = await getSmartInsights(branchId);
-
-  // 7. Category Revenue Breakdown
-  const categoryRevenue = await queryAll(
-    `SELECT
-        COALESCE(c.name, 'Uncategorized') AS category,
-        COALESCE(c.color, '#6366f1') AS color,
-        ROUND(SUM(si.line_revenue)) AS revenue,
-        ROUND(SUM(si.line_profit)) AS profit,
-        SUM(si.quantity) AS units_sold
-       FROM sale_items si
-       JOIN sales s ON s.id = si.sale_id
-       JOIN products p ON p.id = si.product_id
-       LEFT JOIN categories c ON c.id = p.category_id
-       WHERE 1=1 ${periodCond} ${branchCond}
-       GROUP BY c.id
-       ORDER BY revenue DESC`,
-    topProdParams
-  );
-
-  // 8. Overview Counts (Today / Week / Month + Total Products / Categories)
-  const branchWhereOnly = branchId ? 'AND branch_id = ?' : '';
-  const todayRevenue =
-    (await queryOne(
-      `SELECT COALESCE(ROUND(SUM(total_revenue)), 0) AS rev, COALESCE(ROUND(SUM(total_profit)), 0) AS prof
-       FROM sales WHERE date(created_at) = date('now') ${branchWhereOnly}`,
-      branchParams
-    )) || { rev: 0, prof: 0 };
-  const weekRevenue =
-    (await queryOne(
-      `SELECT COALESCE(ROUND(SUM(total_revenue)), 0) AS rev
-       FROM sales WHERE created_at >= datetime('now', '-7 days') ${branchWhereOnly}`,
-      branchParams
-    )) || { rev: 0 };
-  const monthRevenue =
-    (await queryOne(
-      `SELECT COALESCE(ROUND(SUM(total_revenue)), 0) AS rev
-       FROM sales WHERE strftime('%Y-%m', created_at) = strftime('%Y-%m', 'now') ${branchWhereOnly}`,
-      branchParams
-    )) || { rev: 0 };
-  const totalProductsRow = await queryOne('SELECT COUNT(*) AS cnt FROM products WHERE is_active = 1');
-  const totalCategoriesRow = await queryOne('SELECT COUNT(*) AS cnt FROM categories');
+  const todayRevenue = todayRevenueRow || { rev: 0, prof: 0 };
+  const weekRevenue = weekRevenueRow || { rev: 0 };
+  const monthRevenue = monthRevenueRow || { rev: 0 };
   const totalProducts = Number(totalProductsRow?.cnt || 0);
   const totalCategories = Number(totalCategoriesRow?.cnt || 0);
-
-  // 9. Staff Performance Tracking
-  const staffPerformance = await queryAll(
-    `SELECT
-        u.id AS user_id,
-        u.name AS staff_name,
-        u.role,
-        b.name AS branch_name,
-        COUNT(s.id) AS transactions,
-        COALESCE(ROUND(SUM(s.total_revenue)), 0) AS total_sales,
-        COALESCE(ROUND(SUM(s.total_profit)), 0) AS total_profit,
-        COALESCE((
-          SELECT SUM(si.quantity)
-          FROM sale_items si
-          JOIN sales s2 ON s2.id = si.sale_id
-          WHERE s2.cashier_id = u.id ${periodCond.replace(/s\./g, 's2.')} ${branchId ? 'AND s2.branch_id = ?' : ''}
-        ), 0) AS units_sold
-       FROM users u
-       LEFT JOIN branches b ON b.id = u.branch_id
-       LEFT JOIN sales s ON s.cashier_id = u.id ${periodCond} ${branchCond}
-       WHERE u.is_active = 1
-       GROUP BY u.id
-       ORDER BY total_sales DESC`,
-    [...topProdParams, ...topProdParams]
-  );
 
   // 10. Smart Recommendations
   const recommendations = predictiveAlerts.slice(0, 6).map((a) => ({

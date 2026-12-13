@@ -56,6 +56,9 @@ function buildMysqlPoolConfig(uriStr) {
     database: parsed.pathname ? decodeURIComponent(parsed.pathname.replace(/^\//, '')) : undefined,
     waitForConnections: true,
     connectionLimit: 10,
+    connectTimeout: 20000,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 10000,
     dateStrings: true,
     decimalNumbers: true,
     multipleStatements: true,
@@ -178,6 +181,11 @@ async function runInTransaction(fn) {
 
 async function initSchema() {
   if (isMySql) {
+    const [existingTables] = await mysqlPool.query("SHOW TABLES LIKE 'notifications'");
+    if (existingTables.length > 0) {
+      return;
+    }
+
     const statements = [
       `CREATE TABLE IF NOT EXISTS branches (
         id INT AUTO_INCREMENT PRIMARY KEY,

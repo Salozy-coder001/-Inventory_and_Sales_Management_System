@@ -75,7 +75,7 @@ Capstone Project 2/
 
 ### MySQL 8+ Driver & Dual-Mode Runtime
 - **Native MySQL 8+ Runtime & Schema:** [`Backend/docs/schema.mysql.sql`](Backend/docs/schema.mysql.sql) defines all 9 tables, foreign keys, constraints, and sample inspection SQL queries for MySQL deployment. The backend [`Backend/src/config/db.js`](Backend/src/config/db.js) uses `mysql2/promise` automatically whenever `DATABASE_URL="mysql://..."` (or `MYSQL_HOST` / `MYSQL_USER` / `MYSQL_PASSWORD` / `MYSQL_DATABASE`) is configured, creating the 9 tables and seeding initial multi-branch data into MySQL automatically.
-- **Zero-Config Fallback (Current Vercel Live Demo):** When no external `DATABASE_URL` is configured in environment variables, [`Backend/src/config/db.js`](Backend/src/config/db.js) falls back to Node's built-in `node:sqlite` (`/tmp/inventory.db` on Vercel) so the live showcase boots without external DB provisioning. Attaching any managed MySQL 8+ database (`DATABASE_URL=mysql://...`) in Vercel switches `/api/health` (`database: "mysql"`) to persistent cloud MySQL immediately with zero code changes.
+- **Production Cloud MySQL & Zero-Config Local Fallback:** Production Vercel runs directly on managed **MySQL 8+ (TiDB Cloud)** via encrypted `DATABASE_URL` environment variable (`/api/health` reports `"database": "mysql"`). For zero-config local development or offline evaluation when `DATABASE_URL` is unset, [`Backend/src/config/db.js`](Backend/src/config/db.js) falls back cleanly to `node:sqlite`.
 
 ---
 

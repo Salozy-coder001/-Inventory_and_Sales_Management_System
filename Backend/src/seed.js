@@ -17,18 +17,27 @@ async function ensureOwnerAdminUser() {
   const ownerPassword = String(process.env.ADMIN_OWNER_PASSWORD || '').trim();
   if (!ownerEmail || !ownerPassword) return;
 
-  const firstBranch = await queryOne('SELECT id FROM branches ORDER BY id ASC LIMIT 1');
-  const existing = await queryOne('SELECT id FROM users WHERE lower(email) = lower(?)', [
-    ownerEmail,
-  ]);
-  const hash = bcrypt.hashSync(ownerPassword, 10);
+  const existing = await queryOne(
+    'SELECT id, role, password_hash, is_active FROM users WHERE lower(email) = lower(?)',
+    [ownerEmail]
+  );
+  if (
+    existing &&
+    existing.role === 'admin' &&
+    existing.is_active &&
+    bcrypt.compareSync(ownerPassword, existing.password_hash)
+  ) {
+    return;
+  }
 
+  const hash = bcrypt.hashSync(ownerPassword, 10);
   if (existing) {
     await execute("UPDATE users SET password_hash = ?, role = 'admin', is_active = 1 WHERE id = ?", [
       hash,
       existing.id,
     ]);
   } else {
+    const firstBranch = await queryOne('SELECT id FROM branches ORDER BY id ASC LIMIT 1');
     await execute(
       `INSERT INTO users (name, email, password_hash, role, branch_id, avatar_color)
        VALUES (?, ?, ?, 'admin', ?, '#6366f1')`,
