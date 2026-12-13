@@ -21,7 +21,7 @@ This document satisfies Deliverables **1, 2, 3, 4, 12, and 13** of the **TECH4YO
 ## 2. Features & Project Scope (Deliverable #2)
 
 - **Included Scope:** Multi-branch inventory (`Store A - Lagos`, `Store B - Enugu`, `Store C - Abuja`), Category & Product CRUD with image uploads, POS cart checkout with sequential receipt numbers, Sales History filters, QR/Barcode Lookup (`/lookup`), Stock Movement Ledger, Predictive Stockout Alerts & Sales Forecast, Automated Notification Center, Excel & PDF exports, Staff Management, Light/Dark mode, and responsive mobile-to-desktop layout (`>= 240px`).
-- **Out of Scope / Known Limitations:** External payment gateway settlement (Cash/POS/Transfer recorded as tender types) and serverless `/tmp/inventory.db` persistence unless an external MySQL database is attached via `DATABASE_URL`.
+- **Out of Scope / Known Limitations:** External payment gateway settlement (Cash/POS/Transfer recorded as tender types). Production Vercel persists all core records in **TiDB Cloud MySQL 8+** (`DATABASE_URL`), while local development without `DATABASE_URL` falls back automatically to `node:sqlite`.
 
 ---
 

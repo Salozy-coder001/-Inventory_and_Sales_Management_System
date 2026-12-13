@@ -4,6 +4,13 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const app = require('../server.js');
+const { execute } = require('../src/config/db');
+const { closeDb } = require('../src/config/db');
+
+let createdSmokeEmail = null;
+let createdSmokeSaleId = null;
+let createdSmokeProductId = null;
+let createdSmokeReceiptRef = null;
 
 const server = app.listen(0);
 const { port } = server.address();
@@ -112,6 +119,7 @@ try {
 
   // 7. Staff registration + verified-JWT re-hydration check
   const regEmail = `smoke-staff-${Date.now()}@stockiq.ng`;
+  createdSmokeEmail = regEmail;
   const regRes = await jsonFetch('/api/auth/register', {
     method: 'POST',
     body: JSON.stringify({ name: 'Smoke Staff', email: regEmail, password: 'Password123!' }),
@@ -144,6 +152,9 @@ try {
   });
   assert.equal(saleRes.status, 201);
   assert.ok(saleRes.data.sale?.id);
+  createdSmokeSaleId = saleRes.data.sale.id;
+  createdSmokeProductId = firstProd.id;
+  createdSmokeReceiptRef = `REC-${saleRes.data.sale.receipt_number}`;
 
   const forecastRes = await jsonFetch('/api/analytics/forecast', {
     headers: { Authorization: `Bearer ${staffToken}` },
@@ -159,5 +170,22 @@ try {
 
   console.log('STOCKIQ_SMOKE_TESTS_PASSED');
 } finally {
+  if (createdSmokeSaleId && createdSmokeProductId) {
+    await execute(
+      'UPDATE branch_inventory SET quantity = quantity + 1 WHERE branch_id = 1 AND product_id = ?',
+      [createdSmokeProductId]
+    ).catch(() => {});
+    if (createdSmokeReceiptRef) {
+      await execute('DELETE FROM stock_movements WHERE reference = ?', [createdSmokeReceiptRef]).catch(() => {});
+    }
+    await execute("DELETE FROM notifications WHERE type = 'new_sale' AND message LIKE '%Smoke Test Buyer%'").catch(
+      () => {}
+    );
+    await execute('DELETE FROM sales WHERE id = ?', [createdSmokeSaleId]).catch(() => {});
+  }
+  if (createdSmokeEmail) {
+    await execute('DELETE FROM users WHERE email = ?', [createdSmokeEmail]).catch(() => {});
+  }
   server.close();
+  await closeDb();
 }

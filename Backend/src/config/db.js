@@ -444,6 +444,12 @@ async function initSchema() {
   `);
 }
 
+async function closeDb() {
+  if (mysqlPool) {
+    await mysqlPool.end();
+  }
+}
+
 module.exports = {
   isMySql,
   dbDialect,
@@ -453,4 +459,5 @@ module.exports = {
   execRaw: defaultRunner.execRaw,
   runInTransaction,
   initSchema,
+  closeDb,
 };
